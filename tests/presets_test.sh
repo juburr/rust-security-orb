@@ -7,7 +7,8 @@
 #   - every rule ID is unique, every rule names presets that exist, every
 #     preset has rules, and a rule with a remedy per preset has one for each
 #     preset it is in, and no other
-#   - each preset's rules_sha256 is the SHA-256 of what its rules check, so a
+#   - each preset's rules_sha256 is the SHA-256 of what its rules check (IDs,
+#     tiers, effects, patterns and versions), so a
 #     change to them can't go in without a new revision: when it fails, raise
 #     the preset's revision by one and set rules_sha256 to the value it prints
 #   - tree_forbid's own code loads every preset at both tiers, with the
@@ -80,11 +81,14 @@ check_jq "a remedy per preset covers exactly the rule's presets" \
     '.rules[] | select(.remedy | type == "object") | select((.remedy | keys) != (.presets | sort)) | "\(.id): remedies for \(.remedy | keys | join(", ")), presets \(.presets | sort | join(", "))"'
 # shellcheck disable=SC2016
 check_jq "if_present goes only with a rule that requires packages" '.rules[] | select(.if_present and (.effect != "require" or .packages == null)) | .id'
+# shellcheck disable=SC2016
+check_jq "a note names only presets its rule is in" \
+    '.rules[] | .presets as $p | .id as $id | (.notes // [])[] | (.presets // [])[] | select(. as $n | $p | index($n) | not) | "\($id): \(.)"'
 
 # Each preset's revision against what its rules check.
 while IFS= read -r preset; do
     # shellcheck disable=SC2016 # jq program, not shell
-    actual=$(jq -c --arg p "${preset}" '[.rules[] | select(.presets | index($p)) | {id, tier, effect, packages, features, if_present}]' "${CATALOG}" \
+    actual=$(jq -c --arg p "${preset}" '[.rules[] | select(.presets | index($p)) | {id, tier, effect, packages, features, if_present, versions}]' "${CATALOG}" \
         | sha256sum | awk '{ print $1 }')
     recorded=$(jq -r --arg p "${preset}" '.presets[$p].rules_sha256' "${CATALOG}")
     if [[ "${actual}" == "${recorded}" ]]; then

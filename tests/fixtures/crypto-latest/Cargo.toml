@@ -1,0 +1,16 @@
+[package]
+name = "rso-crypto-latest-fixture"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Test fixture for rust-security-orb's presets: rustls with its fips feature on the newest aws-lc-rs."
+
+# The newest aws-lc-rs builds aws-lc-fips-sys 0.14, the AWS-LC-FIPS 4.x module,
+# which no NIST certificate covers yet: fails fips-aws-lc's
+# FIPS-BUILD-AWS-LC-VALIDATED while every other rule passes. ../crypto holds
+# aws-lc-rs on the validated 3.x module instead. Nothing here is built.
+[dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["fips", "std"] }
+
+[workspace]

@@ -9,12 +9,13 @@
 # SCRIPT_CARGO_TREE_LIB, whose RS_TREE_JQ (glob_match) RS_RULES_JQ builds on,
 # so it only defines functions and variables.
 #
-# A rule is {id, source, effect, packages | features, if_present, reason,
-# remedy}:
+# A rule is {id, source, effect, packages | features, if_present, versions,
+# reason, remedy, notes}:
 #   - source is parameter (id is the pattern itself) or preset (id is the
 #     rule's ID, such as FIPS-BACKEND-RING, and reason and remedy explain it)
 #   - effect forbid with packages: no package whose name matches one of the
-#     patterns may be in the graph
+#     patterns may be in the graph, at a version one of versions' requirements
+#     (such as ">=0.14") meets, or at any version without versions
 #   - effect forbid with features (crate:feature): no matching crate may have
 #     a matching feature enabled
 #   - effect require with features: every matching crate must have a
@@ -27,9 +28,18 @@
 # dependent is a package via names, as cargo-deny's wrappers do.
 
 # jq functions, after RS_TREE_JQ, over the lines tree_lines parsed:
-# - evaluate($rules; $waivers): {violations, waived, rules}, where rules is
-#   each rule's {id, source, status, violations, waived}, and status is
-#   passed, failed, waived (every violation waived) or not-applicable
+# - evaluate($rules; $waivers): {violations, waived, covered, rules}, where
+#   rules is each rule's {id, source, status, violations, waived, covered},
+#   and status is passed, failed, waived (every violation waived), covered
+#   (every finding covered) or not-applicable. A preset rule's finding of a
+#   package (forbidden, or with a forbidden feature) is covered when every
+#   path from a root to it passes through another package a preset rule
+#   flags: only those packages bring it in, so removing or waiving them
+#   settles both, and the report names the topmost flagged packages instead
+#   of every crate beneath them, each covered one with the reported flagged
+#   packages above it (covered_by). Each violation carries the notes of its rule
+#   whose via names a package on its path or a direct dependent: what that
+#   client needs, such as the feature that picks the FIPS build.
 # - describe: one violation as the line the log prints
 # - found: what a violation found, in a few words, for summaries
 # shellcheck disable=SC2016 # jq program, not shell
@@ -40,11 +50,44 @@ RS_RULES_JQ='
     def matching($names; $globs): ($globs | globs_re) as $re
         | [$names[] | select(test($re)) | {key: ., value: true}] | from_entries;
     def feature_pattern: {krate: (split(":")[0]), feature: (split(":")[1:] | join(":"))};
+    # A version as [major, minor, patch], without pre-release or build parts.
+    def version_parts: (split("+")[0] | split("-")[0] | split(".") | map(tonumber)) + [0, 0, 0] | .[:3];
+    # Whether a version meets a requirement such as ">=0.13, <0.14": every
+    # comparator (>=, >, <=, <, =, or none for =) must hold.
+    def meets($req): version_parts as $v
+        | all($req | split(",")[] | gsub("^\\s+|\\s+$"; "")
+            | capture("^(?<op>>=|<=|>|<|=)?\\s*(?<version>[0-9]+(\\.[0-9]+){0,2})$") // error("a version requirement this command cannot read: \($req)");
+            (.version | version_parts) as $r
+            | if .op == ">=" then $v >= $r elif .op == ">" then $v > $r elif .op == "<=" then $v <= $r elif .op == "<" then $v < $r
+              else $v == $r end);
+    def in_versions($reqs): $reqs == null or (.version as $v | any($reqs[]; . as $req | $v | meets($req)));
     def dependents: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$l.path[-2] | split(" ")[0]]) | map_values(unique);
+    # Each package key to the keys of the packages it depends on directly.
+    def children: (map({key: .label, value: .key}) | from_entries) as $keys
+        | reduce (.[] | select(.depth > 0)) as $l ({}; .[$keys[$l.path[-2]]] += [$l.key]) | map_values(unique);
+    # The keys reachable from $start (keys), as an object of key: true,
+    # without going past the packages $stop names.
+    def reach($start; $children; $stop):
+        {seen: ($start | map({key: ., value: true}) | from_entries), queue: $start, i: 0}
+        | until(.i >= (.queue | length); .queue[.i] as $n | .i += 1
+            | if $stop[$n] then . else reduce ($children[$n] // [])[] as $c (.;
+                if .seen[$c] then . else .seen[$c] = true | .queue += [$c] end) end)
+        | .seen;
+    def label_name: split(" ")[0];
+    # Each package key to the keys of the packages that depend on it directly.
+    def parents: (map({key: .label, value: .key}) | from_entries) as $keys
+        | reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$keys[$l.path[-2]]]) | map_values(unique);
+    # The notes of $rule whose via names the violating package or a package
+    # above it, on any path: the client whose features decide it.
+    def with_notes($rule; $parents; $names): . as $v
+        | (if $v.package == null then [] else reach([$v.package]; $parents; {}) | keys | map($names[.]) end) as $context
+        | [($rule.notes // [])[] | . as $n | ($n.via | globs_re) as $re
+            | [$context[] | select(test($re))] | unique | select(. != []) | {via: ., text: $n.text}] as $notes
+        | if $notes == [] then . else . + {notes: $notes} end;
     def rule_eval($lines; $names): . as $r
         | if $r.packages then
             matching($names; $r.packages) as $hit
-            | [$lines[] | select($hit[.name])] as $found
+            | [$lines[] | select($hit[.name]) | select(in_versions($r.versions))] as $found
             | if $r.effect == "forbid" then
                 {applies: true, findings: [($found | unique_in_order(.key))[] | . as $l
                     | {kind: "package", pattern: first($r.packages[] | select(. as $g | $l.name | glob_match($g))),
@@ -84,14 +127,39 @@ RS_RULES_JQ='
     def evaluate($rules; $waivers): . as $lines
         | ($lines | map(.name) | unique) as $names
         | ($lines | dependents) as $deps
+        | ($lines | children) as $children
+        | ($lines | parents) as $parents
+        | ($lines | map({key: .key, value: .name}) | from_entries) as $key_names
+        | ($lines | map(select(.depth == 0) | .key) | unique) as $roots
         | [$rules[] | . as $r | rule_eval($lines; $names) as $e
-            | ([$waivers[] | select(.rule == $r.id and $r.source == "preset")] | first) as $waiver
-            | ($e.findings | map({rule: $r.id, source: $r.source} + . + {reason: $r.reason, remedy: $r.remedy}) | waive($waiver; $deps)) as $w
-            | {id: $r.id, source: $r.source, applies: $e.applies} + $w] as $evals
-        | {violations: [$evals[].violations[]], waived: [$evals[].waived[]],
+            | {rule: $r, applies: $e.applies,
+                findings: [$e.findings[] | {rule: $r.id, source: $r.source} + . + {reason: $r.reason, remedy: $r.remedy} | with_notes($r; $parents; $key_names)]}] as $evals
+        # The packages the preset flags: forbidden, or with a forbidden
+        # feature. One is covered when every path from a root to it passes
+        # through another: the packages reachable without passing through a
+        # flagged one are the ones to report.
+        | ([$evals[].findings[] | select(.source == "preset" and (.kind == "package" or .kind == "feature")) | {key: .package, value: .rule}]
+            | from_entries) as $flagged
+        | reach($roots; $children; $flagged) as $open
+        | ([$flagged | keys[] | select($open[.] | not)]) as $hidden
+        # For each covered package, the reported flagged packages above it.
+        | (if $hidden == [] then {} else
+            reduce ($flagged | keys[] | select($open[.])) as $top ({};
+                reach($children[$top] // []; $children; {}) as $below
+                | reduce ($hidden[] | select($below[.])) as $h (.; .[$h] += [{package: $top, rule: $flagged[$top]}]))
+          end) as $above
+        | [$evals[] | . as $e
+            | ([$waivers[] | select(.rule == $e.rule.id and $e.rule.source == "preset")] | first) as $waiver
+            | [$e.findings[] | if .source == "preset" and (.kind == "package" or .kind == "feature") and ($open[.package] | not) then
+                    . + {covered_by: ($above[.package] // [])} else . end] as $marked
+            | [$marked[] | select(.covered_by != null)] as $covered
+            | ([$marked[] | select(.covered_by == null)] | waive($waiver; $deps)) as $w
+            | {id: $e.rule.id, source: $e.rule.source, applies: $e.applies, covered: $covered} + $w] as $evals
+        | {violations: [$evals[].violations[]], waived: [$evals[].waived[]], covered: [$evals[].covered[]],
             rules: [$evals[] | {id, source,
-                status: (if .applies | not then "not-applicable" elif .violations != [] then "failed" elif .waived != [] then "waived" else "passed" end),
-                violations: (.violations | length), waived: (.waived | length)}]};
+                status: (if .applies | not then "not-applicable" elif .violations != [] then "failed" elif .waived != [] then "waived"
+                    elif .covered != [] then "covered" else "passed" end),
+                violations: (.violations | length), waived: (.waived | length), covered: (.covered | length)}]};
     def found: if .kind == "feature" then "\(.package) with \(.feature)"
         elif .kind == "missing-feature" then "\(.package) without \(.feature)"
         elif .kind == "missing-package" then (if .package == null then "no \(.pattern)" else "\(.package) without \(.pattern)" end)
@@ -205,8 +273,9 @@ rs_preset_load() {
     # shellcheck disable=SC2016 # jq program, not shell
     RS_RULES=$(jq -c --arg name "${name}" --arg tier "${tier}" --slurpfile rules <(printf '%s' "${RS_RULES}") '$rules[0] + [.rules[]
         | select(.presets | index($name)) | select($tier == "strict" or .tier == "standard")
-        | {id, source: "preset", title, tier, effect, packages, features, if_present, reason,
-            remedy: (if (.remedy | type) == "object" then .remedy[$name] else .remedy end), references: (.references // [])}
+        | {id, source: "preset", title, tier, effect, packages, features, if_present, versions, reason,
+            remedy: (if (.remedy | type) == "object" then .remedy[$name] else .remedy end), references: (.references // []),
+            notes: ([(.notes // [])[] | select(.presets == null or (.presets | index($name))) | {via, text}] | if . == [] then null else . end)}
         | with_entries(select(.value != null))]' <<< "${RS_PRESET_CATALOG}")
 }
 
@@ -288,8 +357,9 @@ rs_preset_waivers() {
 }
 
 # rs_rules_log < RESULT: prints what evaluate found, a rule at a time: each
-# violation with the path to it, then, for a preset rule, why it matters and
-# how to fix it, once; then each waived violation with its waiver.
+# violation with the path to it, then, for a preset rule, why it matters, how
+# to fix it and the notes for the clients on its paths, once; then what is
+# covered, beneath which package; then each waived violation with its waiver.
 rs_rules_log() {
     # shellcheck disable=SC2016 # jq program, not shell
     jq -r "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $result
@@ -298,7 +368,10 @@ rs_rules_log() {
             | ($found[] | "  \(describe)",
                 (.waiver_gap // empty | "    not waived: the waiver for \($id) covers it only via \(.via | join(", ")), "
                     + (if .other_dependents == [] then "and nothing depends on it" else "but it is also a direct dependency of \(.other_dependents | join(", "))" end) + ".")),
-              ($found[0] | select(.source == "preset") | "    why: \(.reason)", "    fix: \(.remedy)")),
+              ($found[0] | select(.source == "preset") | "    why: \(.reason)", "    fix: \(.remedy)"),
+              ([$found[].notes[]?] | unique_in_order(.text)[] | "    note (\(.via | join(", "))): \(.text)")),
+          ($result.covered // [] | group_by(.covered_by | map(.package) | join(", "))[]
+            | "  covered, only beneath \(.[0].covered_by | map(.package) | unique | join(", ")): \(map("\(.package) (\(.rule))") | join(", "))"),
           ($result.waived[] | "  waived: \(.package // .pattern) (\(.rule))\(if .waiver.via then " via \(.waiver.via | join(", "))" else "" end): \(.waiver.reason)")'
 }
 
@@ -324,9 +397,13 @@ rs_rules_junit_cases() {
               elif $status.status == "failed" then {status: "failed",
                 message: (if $r.source == "preset" then "\($r.reason) Found: \([$found[] | found] | join(", "))."
                     else "forbidden: \([$found[] | .package + (if .feature then " with feature " + .feature else "" end)] | join(", "))" end),
-                detail: (if $r.source == "preset" then [($found[] | describe), "fix: \($r.remedy)"] else [$found[] | .path | join(" -> ")] end | join("\n"))}
+                detail: (if $r.source == "preset" then [($found[] | describe), "fix: \($r.remedy)",
+                        ([$found[].notes[]?] | unique_in_order(.text)[] | "note (\(.via | join(", "))): \(.text)")]
+                    else [$found[] | .path | join(" -> ")] end | join("\n"))}
               elif $status.status == "waived" then {status: "skipped",
                 message: "waived\(if $waived[0].waiver.via then " via \($waived[0].waiver.via | join(", "))" else "" end): \($waived[0].waiver.reason)"}
+              elif $status.status == "covered" then {status: "skipped",
+                message: "covered: only beneath \([$result.covered[] | select(.rule == $r.id) | .covered_by[] | "\(.package) (\(.rule))"] | unique | join(", "))"}
               elif $status.status == "not-applicable" then {status: "skipped",
                 message: "not applicable: no package in the graph matches \(if $r.features then [$r.features[] | split(":")[0]] else $r.if_present end | join(", "))"}
               else {status: "passed"} end]'

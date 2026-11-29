@@ -73,7 +73,7 @@ Every tool is checked against a SHA-512 this orb pins: release binaries for x86_
 | **SARIF and JUnit** | cargo-deny's SARIF exits 0 whatever it finds; JUnit means writing a converter | Every reporting command writes SARIF (where the tool can), JUnit on request, and stores both |
 | **Shipped binaries** | Hope the lockfile matches what the binary links, and that strip kept the audit data | `verify_auditable` reads the data back from the final file, and `audit_bin` checks that file |
 | **Graph boundaries and exception premises** | `cargo tree \| grep` steps, where a resolve failure, `grep`'s exit code or a `SIGPIPE` reads as "nothing forbidden" | `tree_forbid` and `tree_expect` check cargo tree's own exit code, parse every line, and fail closed |
-| **FIPS 140 dependency hygiene** | A ban list kept by hand, which can't say "aws-lc-rs, but only with fips", and fails without saying why | `tree_forbid`'s `fips-aws-lc` and `fips-openssl` presets: named rules that forbid other cryptographic libraries and require the FIPS builds, each failure with its reason and fix, and waivers that need a reason |
+| **FIPS 140 dependency hygiene** | A ban list kept by hand, which can't say "aws-lc-rs, but only with fips and a validated module", misses the client that hashes passwords in pure Rust, and fails without saying why | `tree_forbid`'s `fips-aws-lc` and `fips-openssl` presets: maintained rules for other cryptographic libraries, FIPS builds, validated module versions and clients' own cryptography, each failure with its reason, fix and client notes, and waivers that need a reason |
 
 ## 🔄 How It Works
 
@@ -440,7 +440,7 @@ Both commands run `cargo tree --locked` by default, check its exit code before r
 
 ### Check a FIPS 140 Build's Cryptography
 
-A FIPS 140 build gets its cryptography from one validated module, and a Rust graph makes that easy to lose: a crate's default features pick `ring`, a TLS crate pulls in OpenSSL beside AWS-LC, or `aws-lc-rs` is built without its `fips` feature. `tree_forbid`'s `preset` checks the graph for that, with named rules the orb maintains, so you don't keep the list yourself:
+A FIPS 140 build gets its cryptography from one validated module, and a Rust graph makes that easy to lose: a crate's default features pick `ring`, a TLS crate pulls in OpenSSL beside AWS-LC, `aws-lc-rs` is built without its `fips` feature, or a database client hashes its password exchange in pure Rust. `tree_forbid`'s `preset` checks the graph for that, with named rules the orb maintains, so you don't keep the list yourself:
 
 ```yaml
 - rust-security/tree_forbid:
@@ -456,32 +456,40 @@ Pick the preset for your module:
 
 | Preset | For | Forbids | Requires |
 | --- | --- | --- | --- |
-| `fips-aws-lc` | AWS-LC's FIPS module, through `aws-lc-rs` (usually as rustls's provider) | `ring`, OpenSSL, `native-tls`, BoringSSL, libsodium and the other cryptographic libraries and rustls providers | `aws-lc-rs` and `rustls` with their `fips` features, wherever they are in the graph |
-| `fips-openssl` | The system's OpenSSL with its FIPS provider, through `openssl`, `native-tls` or a rustls provider built on OpenSSL | `ring`, AWS-LC, BoringSSL, libsodium and the other libraries and providers, and an OpenSSL compiled into the build (`openssl-src`, the `vendored` features) | a rustls provider built on OpenSSL, when rustls is in the graph |
+| `fips-aws-lc` | AWS-LC's FIPS module, through `aws-lc-rs` (usually as rustls's provider) | `ring`, OpenSSL, `native-tls`, BoringSSL, libsodium, other rustls providers and libraries, and `aws-lc-fips-sys` 0.14 (AWS-LC-FIPS 4.x, which no certificate covers yet) | `aws-lc-rs` and `rustls` with their `fips` features, wherever they are in the graph |
+| `fips-openssl` | The system's OpenSSL with its FIPS provider, through `openssl`, `native-tls` or rustls with `rustls-openssl` | `ring`, AWS-LC, BoringSSL, libsodium, other rustls providers and libraries, and an OpenSSL compiled into the build (`openssl-src`, the `vendored` features) | `rustls-openssl` wherever rustls is in the graph |
 
-Each rule has an ID, such as `FIPS-BACKEND-RING`, and a violation is reported with the path to it, why it matters and how to fix it, in the log, the JSON report, JUnit and the run record:
+Both presets also flag well-known clients that authenticate, sign or encrypt in pure Rust, outside the module: PostgreSQL's SCRAM password exchange (tokio-postgres, sqlx), MySQL's and MongoDB's, NATS NKeys, AWS request signing (`aws-sigv4`), NTLM, JWTs and OpenID Connect tokens verified in pure Rust, WebAuthn, SSH (`russh`), OpenPGP, age, Noise, PKCS#12 key stores, and signed or private cookies. [docs/presets.md](docs/presets.md) lists every rule, with why it matters, how to fix it, its references, and notes for the common clients it reaches through, generated from the catalog the command reads.
+
+A violation is reported with the path to it, why it matters, how to fix it and the notes for the clients above it, in the log, the JSON report, JUnit and the run record:
 
 ```text
-  forbidden: ring@0.17.14 (FIPS-BACKEND-RING), reached by server v0.1.0 -> reqwest v0.12.24 -> rustls v0.23.46 -> ring v0.17.14
-    why: ring implements its own cryptography and is not a FIPS 140-validated module.
-    fix: Switch the crate that depends on ring (cargo tree -i ring shows which) to its aws-lc-rs backend. ...
-ERROR: FIPS-BACKEND-RING: ring implements its own cryptography and is not a FIPS 140-validated module. Found: ring@0.17.14.
+  forbidden: ring@0.17.14 (FIPS-BACKEND-RING), reached by server v0.1.0 -> sqlx v0.9.1 -> sqlx-core v0.9.1 -> rustls v0.23.46 -> ring v0.17.14
+    why: ring implements its own cryptography and has no FIPS 140 validation.
+    fix: Switch the crate that depends on ring to its aws-lc-rs backend: ...
+    note (sqlx, sqlx-core): sqlx's tls-rustls feature means tls-rustls-ring: use tls-rustls-aws-lc-rs instead.
+ERROR: FIPS-BACKEND-RING: ring implements its own cryptography and has no FIPS 140 validation. Found: ring@0.17.14.
 ```
 
-[docs/presets.md](docs/presets.md) lists every rule, generated from the catalog the command reads. `preset_tier: strict` adds rules against pure-Rust implementations of cryptographic algorithms (RustCrypto's hashes, ciphers, MACs and signatures). Those are in most graphs for reasons other than security, such as `sha2` for a content hash, so the strict tier expects waivers. A waiver accepts a rule's violations, by rule ID, with a reason, and `via` limits it to a package whose every direct dependent it names, as cargo-deny's `wrappers` do:
+A forbidden crate that only another forbidden crate brings in is reported as covered by it, not as a violation of its own: `russh` is one violation, not twenty, and removing or waiving it settles what lies beneath it. Most clients reach the FIPS build through Cargo's feature unification: declare `rustls` and `aws-lc-rs` with their `fips` features among your own dependencies, and every crate that uses them gets the FIPS build.
+
+`preset_tier: strict` adds rules against pure-Rust implementations of cryptographic algorithms (RustCrypto's hashes, ciphers, MACs and signatures). Those are in most graphs for reasons other than security, such as `sha2` for a migration checksum or `rand`'s ChaCha generator, so the strict tier expects waivers. A waiver accepts a rule's violations, by rule ID, with a reason, and `via` limits it to a package whose every direct dependent it names, as cargo-deny's `wrappers` do:
 
 ```yaml
     preset: fips-aws-lc
     preset_tier: strict
     preset_waivers: |
       # Reviewed with the security team, 2026-11.
-      FIPS-PRIMITIVE-HASH via cache-key: SHA-256 names cached artifacts; nothing depends on it for security.
-      FIPS-PRIMITIVE-PUBLIC-KEY via partner-client: verifies a partner's Ed25519 signatures; replacement tracked in SEC-123.
+      FIPS-AUTH-POSTGRES-SCRAM: clients authenticate with TLS certificates, so SCRAM never runs
+      FIPS-PRIMITIVE-HASH via postgres-protocol, tokio-postgres-rustls: SCRAM and its channel binding, accepted above
+      FIPS-PRIMITIVE-CHACHA via rand: rand makes no secret values; keys and tokens come from aws_lc_rs::rand
 ```
 
 A waived violation passes, and is listed with its reason in the JSON report, as a skipped JUnit case and in the run record. A waiver for a rule the preset doesn't check at its tier, or without a reason, fails the step, and one that accepted nothing is reported (`unused_waivers`: `allow`, `warn` by default, or `deny`). A violation a `via` waiver doesn't cover says which other package depends on it.
 
-A preset reads the dependency graph. It can't tell whether the program selects the FIPS provider at run time (for rustls, `rustls::crypto::default_fips_provider()`; for OpenSSL, its configuration), or whether a crate it permits is used for a security purpose, and with `aws-lc-rs`'s `fips` feature, the non-FIPS `aws-lc-sys` can stay in the graph beside `aws-lc-fips-sys`. Passing is evidence for an assessment, not a FIPS 140 validation: pair it with a check of the shipped binary. Check the graph you ship, as for any `tree_forbid` check: `package` or `workspace`, its features and `edges: no-dev`. Each preset has a revision, raised whenever its rules change what they check, and the run record names it with the SHA-256 of the catalog, so an assessor can tell exactly which rules a build passed. A new rule can fail a build that passed before, so read the release notes when you update the orb.
+As of November 2026, NIST has validated the AWS-LC-FIPS 2.0 and 3.x modules, while 4.x, which `aws-lc-rs` 1.18 and newer build, is in process. Until it is validated, `FIPS-BUILD-AWS-LC-VALIDATED` fails a build of it: pin `aws-lc-rs = { version = ">=1.12, <1.18", features = ["fips"] }` to build the 3.x module, or waive the rule if your authorizing official accepts a module in process. The rule changes, with a new revision, when the certificate is issued.
+
+A preset reads the dependency graph. It can't tell whether the program selects the FIPS provider at run time (check `aws_lc_rs::try_fips_mode()`, or `ClientConfig::fips()` and `ServerConfig::fips()`, at startup; for OpenSSL, `openssl fipsinstall` and its configuration), whether a crate it permits is used for a security purpose, or what a C library a `-sys` crate links (libpq, librdkafka, libssh2) does inside. With `aws-lc-rs`'s `fips` feature, the non-FIPS `aws-lc-sys` can stay in the graph beside `aws-lc-fips-sys`. Passing is evidence for an assessment, not a FIPS 140 validation: pair it with a check of the shipped binary. Check the graph you ship, as for any `tree_forbid` check: `package` or `workspace`, its features and `edges: no-dev`. Each preset has a revision, raised whenever its rules change what they check, and the run record names it with the SHA-256 of the catalog, so an assessor can tell exactly which rules a build passed. A new rule can fail a build that passed before, so read the release notes when you update the orb.
 
 ### Keep Evidence for an Assessor
 
@@ -650,7 +658,7 @@ Runs `cargo vet check`: every third-party crate must be covered by an audit, an 
 
 ### `rust-security/tree_forbid`
 
-Fails when the dependency graph `cargo tree` resolves for a selection holds a forbidden package, or a package with a forbidden feature enabled, or breaks a rule of the `preset` it names. Writes `<report_name>.tree.txt` (what cargo tree printed) and `<report_name>.json` (the parsed packages, every rule with its status, each violation with the path from the root to it and, for a preset's rule, its reason and fix, what waivers accepted, and the exceptions). A graph cargo tree can't resolve, or output this command can't parse, fails the step even with `report_only`. Needs cargo. See [Guard Boundaries and Exception Premises in the Graph](#guard-boundaries-and-exception-premises-in-the-graph) and [Check a FIPS 140 Build's Cryptography](#check-a-fips-140-builds-cryptography).
+Fails when the dependency graph `cargo tree` resolves for a selection holds a forbidden package, or a package with a forbidden feature enabled, or breaks a rule of the `preset` it names. Writes `<report_name>.tree.txt` (what cargo tree printed) and `<report_name>.json` (the parsed packages, every rule with its status, each violation with the path from the root to it and, for a preset's rule, its reason, fix and client notes, what waivers accepted, what is covered by a forbidden crate above it, and the exceptions). A graph cargo tree can't resolve, or output this command can't parse, fails the step even with `report_only`. Needs cargo. See [Guard Boundaries and Exception Premises in the Graph](#guard-boundaries-and-exception-premises-in-the-graph) and [Check a FIPS 140 Build's Cryptography](#check-a-fips-140-builds-cryptography).
 
 | Parameter | Default | Description |
 | --- | --- | --- |
@@ -780,7 +788,7 @@ The actions are composite actions in [`actions/`](actions), next to the orb's so
 | JUnit XML | `audit`, `audit_bin`, `deny`, `vet`: one test case per finding, so the Tests tab lists each advisory with its crate (for `deny`, an ignore in `deny.toml` that matched nothing by its advisory ID, or its crate for a yanked crate). Errors fail; warnings that don't fail the step are skipped, and a clean run has one passing case. `verify_auditable`: one test case per binary. |
 | CycloneDX | `sbom`, and `verify_auditable` with `cyclonedx` |
 | Licence inventory | `licenses` (JSON and TSV) |
-| Dependency graph | `tree_forbid` and `tree_expect`: what `cargo tree` printed (`.tree.txt`, and `.graph.txt` or `.reachability.txt`), and a JSON report of the parsed packages and the verdict; for `tree_forbid` with a `preset`, every rule's status, each violation's reason and fix, and what waivers accepted |
+| Dependency graph | `tree_forbid` and `tree_expect`: what `cargo tree` printed (`.tree.txt`, and `.graph.txt` or `.reachability.txt`), and a JSON report of the parsed packages and the verdict; for `tree_forbid` with a `preset`, every rule's status, each violation's reason, fix and client notes, what waivers accepted, and what is covered by a forbidden crate above it |
 | Run record | every reporting command except `fetch_advisory_db` and `store_reports`, with `run_record` (see [Keep Evidence for an Assessor](#keep-evidence-for-an-assessor)) |
 
 ## 🔒 Secure by Design

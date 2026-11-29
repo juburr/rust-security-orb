@@ -523,8 +523,9 @@ jobs:
   # in the backend-a build, as a package and as a feature, and smallvec's only dependent is the
   # fixture (in the standalone workspace too, through {root}), until the default feature that links
   # it is off. A skipped check says so, and a stale lockfile is an error for both commands. The
-  # FIPS presets pass the crypto fixture's graphs built for them, accept a waived violation, and
-  # fail the others, naming the rule.
+  # FIPS presets pass the crypto fixture's graphs built for them, accept waived violations (with
+  # what is only beneath them covered), and fail the others, naming the rule, the newest aws-lc-rs
+  # (crypto-latest) included.
   graph-test:
     docker:
       - image: cimg/rust:1.99
@@ -621,6 +622,23 @@ jobs:
           store_artifacts: false
           report_name: preset-waived
           output_dir: /tmp/workspace/reports/graph
+      - rust-security-orb/tree_forbid:
+          working_dir: *crypto-fixture
+          preset: fips-aws-lc
+          preset_tier: strict
+          features: fips postgres
+          edges: no-dev
+          preset_waivers: |
+            # The fixture stands for a service whose clients authenticate with TLS certificates.
+            FIPS-AUTH-POSTGRES-SCRAM: clients authenticate with TLS certificates, so SCRAM never runs
+            FIPS-PRIMITIVE-HASH via postgres-protocol, tokio-postgres-rustls: SCRAM and its channel binding, accepted with FIPS-AUTH-POSTGRES-SCRAM
+            FIPS-PRIMITIVE-CHACHA via rand: rand makes no secret values here
+          unused_waivers: deny
+          junit: true
+          run_record: true
+          store_artifacts: false
+          report_name: preset-postgres
+          output_dir: /tmp/workspace/reports/graph
       - run:
           name: Verify The Graph Reports
           command: |
@@ -638,11 +656,13 @@ jobs:
               and ([.rules[] | select(.source == "preset") | .status] | all(. == "passed" or . == "not-applicable"))
               and ([.nodes[].name] | index("aws-lc-fips-sys"))' preset-fips-aws-lc.json
             jq -e '.preset.name == "fips-aws-lc" and .preset.revision >= 1 and (.preset.rules | index("FIPS-BACKEND-RING"))' preset-fips-aws-lc.run-record.json
-            grep -q '<testcase classname="tree-forbid.preset.fips-aws-lc" name="FIPS-AWS-LC-RS-FIPS"></testcase>' junit/preset-fips-aws-lc.xml
+            grep -q '<testcase classname="tree-forbid.preset.fips-aws-lc" name="FIPS-BUILD-AWS-LC-RS"></testcase>' junit/preset-fips-aws-lc.xml
             jq -e '.verdict == "passed" and .preset.name == "fips-openssl"' preset-fips-openssl.json
             jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-BACKEND-OPENSSL"]
-              and ([.waived[].package | split("@")[0]] | sort) == ["openssl", "openssl-sys"]' preset-waived.json
-            jq -e '.preset.waivers[0].used == true and .counts.waived == 2' preset-waived.run-record.json
+              and ([.waived[].package | split("@")[0]]) == ["openssl"] and ([.covered[].package | split("@")[0]]) == ["openssl-sys"]' preset-waived.json
+            jq -e '.preset.waivers[0].used == true and .counts.waived == 1 and .counts.covered == 1' preset-waived.run-record.json
+            jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-AUTH-POSTGRES-SCRAM", "FIPS-PRIMITIVE-CHACHA", "FIPS-PRIMITIVE-HASH"]
+              and ([.covered[] | select(.covered_by[0].package | startswith("postgres-protocol@")) | .package | split("@")[0]] | sort) == ["hmac", "md-5"]' preset-postgres.json
       - run:
           name: Verify What Must Fail Fails
           command: |
@@ -666,14 +686,21 @@ jobs:
             expect_failure "forbidden: ring@" tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc features=ring edges=no-dev
             grep -qF "ERROR: FIPS-BACKEND-RING: " /tmp/run.log
             grep -qF "    fix: " /tmp/run.log
-            expect_failure "without feature fips (FIPS-AWS-LC-RS-FIPS)" tree_forbid working_dir=tests/fixtures/crypto \
+            expect_failure "without feature fips (FIPS-BUILD-AWS-LC-RS)" tree_forbid working_dir=tests/fixtures/crypto \
               preset=fips-aws-lc features=aws-lc-non-fips edges=no-dev
             expect_failure "ERROR: FIPS-BACKEND-OPENSSL: " tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc \
               features=openssl edges=no-dev
-            expect_failure "ERROR: FIPS-OPENSSL-VENDORED: " tree_forbid working_dir=tests/fixtures/crypto preset=fips-openssl \
+            expect_failure "ERROR: FIPS-BUILD-OPENSSL-VENDORED: " tree_forbid working_dir=tests/fixtures/crypto preset=fips-openssl \
               features=openssl-vendored edges=no-dev
             expect_failure "ERROR: FIPS-BACKEND-AWS-LC: " tree_forbid working_dir=tests/fixtures/crypto preset=fips-openssl \
               features=fips edges=no-dev
+            # The newest aws-lc-rs builds AWS-LC-FIPS 4.x, which no certificate covers yet.
+            expect_failure "forbidden: aws-lc-fips-sys@0.14" tree_forbid working_dir=tests/fixtures/crypto-latest preset=fips-aws-lc edges=no-dev
+            grep -qF "ERROR: FIPS-BUILD-AWS-LC-VALIDATED: " /tmp/run.log
+            # tokio-postgres authenticates with SCRAM in pure Rust, until a waiver says why that's acceptable.
+            expect_failure "forbidden: postgres-protocol@" tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc \
+              features="fips postgres" edges=no-dev
+            grep -qF "ERROR: FIPS-AUTH-POSTGRES-SCRAM: " /tmp/run.log
             # smallvec gone without the default feature, with if_absent fail.
             expect_failure "smallvec is not in the graph" tree_expect working_dir=tests/fixtures/app no_default_features=true \
               invert=smallvec depth=1 expected="smallvec@1.6.0 path:rso-fixture@0.1.0"

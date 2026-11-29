@@ -2832,6 +2832,8 @@ check "naming the preset, its revision and tier first" said "Preset test-a (Test
 check "a forbidden package, with the rule's ID and the path" said "forbidden: acme-sys@1.0.0 (T-FORBID-ACME), reached by work v0.1.0 -> acme-sys v1.0.0"
 check "why it matters" said "    why: acme is not allowed here."
 check "and how to fix it, for this preset" said "    fix: Fix it the A way."
+check "and a note for a client on its path, naming it" said "    note (work): The A note for work."
+check "but not a note whose clients aren't there" not_said "Never shown."
 check "a forbidden feature" said "forbidden: path:index@0.1.0 with feature writer (T-FORBID-WRITER), reached by work v0.1.0 -> index v0.1.0"
 check "a crate without a feature it requires" said "missing: git:itoa@1.0.11 without feature fast (T-REQUIRE-ITOA-FAST), reached by work v0.1.0 -> itoa v1.0.11"
 check "a package required beside another" said "missing: guard (T-REQUIRE-GUARD), required with alt@0.1.0, reached by work v0.1.0 -> alt v0.1.0"
@@ -2849,10 +2851,13 @@ check "and every rule's status" json_is "${REPORT}" '[.rules[] | "\(.id)=\(.stat
     "acmes=failed T-FORBID-ACME=failed T-FORBID-WRITER=failed T-REQUIRE-SERDE-STD=passed T-REQUIRE-ITOA-FAST=failed T-REQUIRE-GUARD=failed T-REQUIRE-NOTHERE=not-applicable"
 check "a preset violation carries its reason and fix" json_is "${REPORT}" '.violations[] | select(.rule == "T-FORBID-ACME") | "\(.source) \(.kind) \(.pattern) \(.reason) \(.remedy)"' \
     "preset package acme-* acme is not allowed here. Fix it the A way."
+check "and the notes that apply" json_is "${REPORT}" '.violations[] | select(.rule == "T-FORBID-ACME") | .notes | map("\(.via | join(",")): \(.text)") | join("; ")' \
+    "work: The A note for work."
 check "a parameter's has none" json_is "${REPORT}" '.violations[] | select(.rule == "acmes") | "\(.source) \(.reason)"' "parameter null"
 check "JUnit has a case per preset rule, by ID, with the reason" file_has "${CASE}/out/junit/tree-forbid.xml" \
     '<testcase classname="tree-forbid.preset.test-a" name="T-FORBID-ACME"><failure message="acme is not allowed here. Found: acme-sys@1.0.0.">forbidden: acme-sys@1.0.0 (T-FORBID-ACME), reached by work v0.1.0 -&gt; acme-sys v1.0.0'
-check "and the fix" file_has "${CASE}/out/junit/tree-forbid.xml" 'fix: Fix it the A way.</failure>'
+check "and the fix" file_has "${CASE}/out/junit/tree-forbid.xml" 'fix: Fix it the A way.'
+check "and the notes for the clients on its path" file_has "${CASE}/out/junit/tree-forbid.xml" 'note (work): The A note for work.</failure>'
 check "a rule that doesn't apply is skipped, saying why" file_has "${CASE}/out/junit/tree-forbid.xml" \
     '<testcase classname="tree-forbid.preset.test-a" name="T-REQUIRE-NOTHERE"><skipped message="not applicable: no package in the graph matches nothere"/>'
 check "a parameter's case is as before" file_has "${CASE}/out/junit/tree-forbid.xml" \
@@ -2869,7 +2874,44 @@ run tree_forbid.sh PARAM_PRESET=test-b
 check "another preset checks its own rules" said "forbidden: alt@0.1.0 (T-B-ALT), reached by work v0.1.0 -> alt v0.1.0"
 check "a shared rule with that preset's fix" said "    fix: Fix it the B way."
 check "and not the other preset's rules" not_said "T-FORBID-WRITER"
+check "or a note for another preset" not_said "The A note for work."
+check "a rule limited to versions passes other versions" not_said "(T-B-OLD-ACMES)"
 check "with the preset alone, the summary has no parameters" said "ERROR: cargo tree's graph breaks 2 rule(s) of preset test-b (revision 1, standard tier), with 2 violation(s)."
+
+begin "tree_forbid: coverage and versions"
+# acme-core and acme-util are only beneath acme-sys, which T-FORBID-ACME
+# forbids too, and acmes is there at a version T-B-OLD-ACMES forbids and one
+# it doesn't.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1acme-sys v1.0.0|" "2acme-core v1.0.0|" "3acme-util v1.0.0|" \
+    "1acmes v1.5.0|" "1acmes v2.0.0|" "1serde v1.0.200|std"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b PARAM_RUN_RECORD=true PARAM_JUNIT=true
+check "a forbidden package beneath another is covered, not reported" \
+    said "covered, only beneath acme-sys@1.0.0: acme-core@1.0.0 (T-FORBID-ACME), acme-util@1.0.0 (T-FORBID-ACME)"
+check "the one above it is" said "forbidden: acme-sys@1.0.0 (T-FORBID-ACME)"
+check "and a rule limited to versions finds the version it names" said "forbidden: acmes@1.5.0 (T-B-OLD-ACMES)"
+check "and not the other" not_said "forbidden: acmes@2.0.0"
+check "the count leaves out what is covered" said "breaks 2 rule(s) of preset test-b (revision 1, standard tier), with 2 violation(s)."
+REPORT="${CASE}/out/tree-forbid.json"
+check "the report lists what is covered, and by what" json_is "${REPORT}" \
+    '[.covered[] | "\(.package) \(.covered_by | map("\(.package)=\(.rule)") | join(","))"] | join("; ")' \
+    "acme-core@1.0.0 acme-sys@1.0.0=T-FORBID-ACME; acme-util@1.0.0 acme-sys@1.0.0=T-FORBID-ACME"
+check "and counts it per rule" json_is "${REPORT}" '.rules[] | select(.id == "T-FORBID-ACME") | "\(.status) \(.violations) \(.covered)"' "failed 1 2"
+check "the run record counts it" json_is "${CASE}/out/tree-forbid.run-record.json" '.counts | "\(.violations) \(.covered)"' "2 2"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1acme-sys v1.0.0|" "2acme-core v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b "PARAM_PRESET_WAIVERS=T-FORBID-ACME via work: reviewed" PARAM_JUNIT=true
+check "waiving the package above accepts what it covers" succeeded
+check "listing it" said "waived: acme-sys@1.0.0 (T-FORBID-ACME) via work: reviewed"
+check "JUnit skips the rule, with the waiver's reason" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-b" name="T-FORBID-ACME"><skipped message="waived via work: reviewed"/>'
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1acme-sys v1.0.0|" "2acme-core v1.0.0|" "1acme-core v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b
+check "a package also reached another way isn't covered" said "forbidden: acme-core@1.0.0 (T-FORBID-ACME)"
 
 begin "tree_forbid: preset waivers"
 tree_case
@@ -3006,26 +3048,37 @@ begin "tree_forbid: the orb's FIPS presets"
 set_default "SCRIPT_TREE_PRESETS_JSON=${SCRIPT_TREE_PRESETS_JSON}"
 tree_case
 tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.46|aws_lc_rs,ring,std" \
-    "2aws-lc-rs v1.19.0|aws-lc-sys,prebuilt-nasm" "3aws-lc-sys v0.47.0|prebuilt-nasm" "2ring v0.17.14|"
+    "2aws-lc-rs v1.19.0|aws-lc-sys,prebuilt-nasm" "3aws-lc-sys v0.47.0|prebuilt-nasm" "2ring v0.17.14|" \
+    "1sqlx v0.9.1|default" "2sqlx-core v0.9.1|_tls-rustls-ring-webpki" "3rustls v0.23.46|aws_lc_rs,ring,std (*)"
 tree_answer '*' graph.txt
 run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_RUN_RECORD=true
 check "fips-aws-lc fails rustls with ring and a non-FIPS aws-lc-rs" failed
 check "for ring" said "ERROR: FIPS-BACKEND-RING: "
-check "for aws-lc-rs without fips" said "missing: aws-lc-rs@1.19.0 without feature fips (FIPS-AWS-LC-RS-FIPS)"
-check "and rustls without fips" said "missing: rustls@0.23.46 without feature fips (FIPS-RUSTLS-FIPS)"
+check "with the note for a client above it" said "    note (sqlx, sqlx-core): sqlx's tls-rustls feature means tls-rustls-ring: use tls-rustls-aws-lc-rs instead."
+check "for aws-lc-rs without fips" said "missing: aws-lc-rs@1.19.0 without feature fips (FIPS-BUILD-AWS-LC-RS)"
+check "and rustls without fips" said "missing: rustls@0.23.46 without feature fips (FIPS-BUILD-RUSTLS)"
 check "pointing at the rule reference" said "docs/presets.md"
 check "the run record names the catalog the orb ships" json_is "${CASE}/out/tree-forbid.run-record.json" '.preset.catalog_sha256' \
     "$(sha256sum "${SCRIPTS}/lib/tree_presets.json" | awk '{ print $1 }')"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.43|aws-lc-rs,aws_lc_rs,fips,std" \
+    "2aws-lc-rs v1.17.4|aws-lc-sys,fips,prebuilt-nasm" "3aws-lc-fips-sys v0.13.17|default,fips" "3aws-lc-sys v0.45.0|prebuilt-nasm"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "and passes rustls on aws-lc-rs with fips, on the validated 3.x module" succeeded
+check "saying so" said "Passed: cargo tree's graph breaks no rule of preset fips-aws-lc (revision "
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "which fips-openssl fails" failed
+check "for AWS-LC, once, with the crates beneath it covered" \
+    said "covered, only beneath aws-lc-rs@1.17.4: aws-lc-fips-sys@0.13.17 (FIPS-BACKEND-AWS-LC), aws-lc-sys@0.45.0 (FIPS-BACKEND-AWS-LC)"
+check "naming the rule" said "ERROR: FIPS-BACKEND-AWS-LC: "
 tree_case
 tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std" \
     "2aws-lc-rs v1.19.0|aws-lc-sys,fips,prebuilt-nasm" "3aws-lc-fips-sys v0.14.4|default,fips" "3aws-lc-sys v0.47.0|prebuilt-nasm"
 tree_answer '*' graph.txt
 run tree_forbid.sh PARAM_PRESET=fips-aws-lc
-check "and passes rustls on aws-lc-rs with fips" succeeded
-check "saying so" said "Passed: cargo tree's graph breaks no rule of preset fips-aws-lc (revision "
-run tree_forbid.sh PARAM_PRESET=fips-openssl
-check "which fips-openssl fails" failed
-check "for AWS-LC" said "ERROR: FIPS-BACKEND-AWS-LC: "
+check "fips-aws-lc fails the AWS-LC-FIPS 4.x module, which no certificate covers yet" said "forbidden: aws-lc-fips-sys@0.14.4 (FIPS-BUILD-AWS-LC-VALIDATED)"
+check "and only that" said "breaks 1 rule(s) of preset fips-aws-lc"
 
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-expect PARAM_INVERT= PARAM_DEPTH=1 PARAM_EXPECTED= PARAM_IF_ABSENT=fail)
 

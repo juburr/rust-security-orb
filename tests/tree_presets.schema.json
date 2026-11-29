@@ -53,6 +53,11 @@
             "type": "array", "minItems": 1, "uniqueItems": true,
             "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
           },
+          "versions": {
+            "description": "For a rule that forbids packages: only at versions one of these requirements meets, each comparators separated by commas (>=, >, <=, <, =), such as \">=0.14\". A partial version is padded with zeros: 0.14 is 0.14.0.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^\\s*(>=|<=|>|<|=)?\\s*[0-9]+(\\.[0-9]+){0,2}\\s*(,\\s*(>=|<=|>|<|=)?\\s*[0-9]+(\\.[0-9]+){0,2}\\s*)*$" }
+          },
           "reason": { "description": "Why a violation matters, in a sentence or two.", "type": "string", "minLength": 1 },
           "remedy": {
             "description": "How to fix a violation: one text for every preset, or one per preset the rule is in.",
@@ -61,14 +66,30 @@
               { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }
             ]
           },
-          "references": { "type": "array", "items": { "type": "string", "pattern": "^https://" } }
+          "references": { "type": "array", "items": { "type": "string", "pattern": "^https://" } },
+          "notes": {
+            "description": "What a violation means for a particular client, and how that client picks the FIPS build: shown with a violation when a package via names is on its path or depends on it directly.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["via", "text"],
+              "additionalProperties": false,
+              "properties": {
+                "via": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" } },
+                "presets": { "description": "The presets the note is for; every preset the rule is in without it.", "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+                "text": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
         },
         "oneOf": [
           { "required": ["packages"], "not": { "required": ["features"] } },
           { "required": ["features"], "not": { "anyOf": [{ "required": ["packages"] }, { "required": ["if_present"] }] } }
         ],
         "if": { "properties": { "effect": { "const": "forbid" } } },
-        "then": { "not": { "required": ["if_present"] } }
+        "then": { "not": { "required": ["if_present"] } },
+        "else": { "not": { "required": ["versions"] } },
+        "dependentRequired": { "versions": ["packages"] }
       }
     }
   }

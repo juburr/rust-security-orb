@@ -186,15 +186,17 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
             only_if_reachable: (if $reachable == "" then null else {package: $reachable, from: (if $from == "" then null else $from end)} end),
             verdict: $verdict, reason: (if $reason == "" then null else $reason end), nodes: $nodes[0],
             rules: [$rules[0][] | . as $r | . + (([$result.rules[]? | select(.id == $r.id)] | first)
-                // {status: (if $verdict == "skipped" then "skipped" else null end), violations: 0, waived: 0} | {status, violations, waived})],
+                // {status: (if $verdict == "skipped" then "skipped" else null end), violations: 0, waived: 0, covered: 0}
+                | {status, violations, waived, covered})],
             waivers: [$waivers[0][] | . as $w | . + {used: (if $verdict == "skipped" then null else any($result.waived[]?; .rule == $w.rule) end)}],
-            violations: ($result.violations // []), waived: ($result.waived // [])
+            violations: ($result.violations // []), waived: ($result.waived // []), covered: ($result.covered // [])
         }' > "${base}.json"
     RS_REPORTS+=("${base}.json")
     INDEX=$(jq -c --arg manifest "${manifest}" --arg slug "${slug}" --arg report "${base}.json" --arg verdict "${verdict}" \
         --argjson nodes "$(jq 'length' <<< "${nodes}")" --argjson violations "$(jq 'length' <<< "${violations}")" \
-        --argjson waived "$(jq '.waived // [] | length' <<< "${result}")" \
-        '. + [{manifest: $manifest, slug: $slug, report: $report, verdict: $verdict, nodes: $nodes, violations: $violations, waived: $waived}]' <<< "${INDEX}")
+        --argjson waived "$(jq '.waived // [] | length' <<< "${result}")" --argjson covered "$(jq '.covered // [] | length' <<< "${result}")" \
+        '. + [{manifest: $manifest, slug: $slug, report: $report, verdict: $verdict, nodes: $nodes, violations: $violations,
+            waived: $waived, covered: $covered}]' <<< "${INDEX}")
     if [[ "${JUNIT}" == true ]]; then
         # One test case per rule: each forbidden package and feature pattern,
         # and each of the preset's rules.
@@ -220,7 +222,7 @@ if [[ "${RS_TREE_MULTI}" == true ]]; then
 fi
 # shellcheck disable=SC2034 # read by rs_run_record
 RS_COUNTS=$(jq -c '{selections: length, nodes: (map(.nodes) | add), violations: (map(.violations) | add),
-    waived: (map(.waived) | add), skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
+    waived: (map(.waived) | add), covered: (map(.covered) | add), skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
 if [[ "${JUNIT}" == true ]]; then
     rs_junit_suites "${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml" "${SUITES}"
     RS_REPORTS+=("${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml")

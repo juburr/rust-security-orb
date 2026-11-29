@@ -10,19 +10,28 @@ description = "Test fixture for rust-security-orb's presets: a binary whose cryp
 # graph that should pass it and graphs that should fail it. Nothing here is
 # built: tree_forbid reads the graph cargo tree resolves.
 [features]
-# rustls on aws-lc-rs, both with their fips features: passes fips-aws-lc.
-fips = ["dep:rustls", "rustls/fips", "rustls/std"]
-# rustls on aws-lc-rs without fips: fails fips-aws-lc's FIPS-AWS-LC-RS-FIPS and FIPS-RUSTLS-FIPS.
+# rustls on aws-lc-rs, both with their fips features, with aws-lc-rs held below
+# 1.18 so it builds the validated AWS-LC-FIPS 3.x module (aws-lc-fips-sys 0.13):
+# passes fips-aws-lc. ../crypto-latest is the same without the pin.
+fips = ["dep:rustls", "rustls/fips", "rustls/std", "dep:aws-lc-rs", "aws-lc-rs/fips"]
+# rustls on aws-lc-rs without fips: fails fips-aws-lc's FIPS-BUILD-AWS-LC-RS and FIPS-BUILD-RUSTLS.
 aws-lc-non-fips = ["dep:rustls", "rustls/aws_lc_rs", "rustls/std"]
 # rustls on ring: fails FIPS-BACKEND-RING in both presets.
 ring = ["dep:rustls", "rustls/ring", "rustls/std"]
 # The system's OpenSSL: passes fips-openssl, fails fips-aws-lc's FIPS-BACKEND-OPENSSL.
 openssl = ["dep:openssl"]
-# OpenSSL compiled into the build: fails FIPS-OPENSSL-VENDORED in both presets.
+# OpenSSL compiled into the build: fails FIPS-BUILD-OPENSSL-VENDORED in both presets.
 openssl-vendored = ["openssl", "openssl/vendored"]
+# tokio-postgres over rustls: fails FIPS-AUTH-POSTGRES-SCRAM (password
+# authentication in pure Rust) in both presets; in the strict tier, the hashes
+# only postgres-protocol uses are covered by it.
+postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 
 [dependencies]
 rustls = { version = "0.23", default-features = false, optional = true }
+aws-lc-rs = { version = ">=1.12, <1.18", default-features = false, optional = true }
 openssl = { version = "0.10", optional = true }
+tokio-postgres = { version = "0.7", default-features = false, optional = true }
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"], optional = true }
 
 [workspace]
