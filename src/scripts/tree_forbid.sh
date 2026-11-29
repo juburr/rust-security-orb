@@ -2,22 +2,26 @@
 #
 # Fails, for the tree_forbid command, when the dependency graph cargo tree
 # resolves for a selection (a package or the workspace, a feature set, a
-# target, edge kinds) holds a forbidden package, or a package with a forbidden
-# feature enabled: "this crate never ships in that binary". Writes the graph
-# cargo tree printed, a JSON report naming each violation and how the root
-# reaches it, and, when asked, JUnit XML and a run record.
+# target, edge kinds) breaks a rule: it holds a forbidden package, or a
+# package with a forbidden feature enabled ("this crate never ships in that
+# binary"), or it breaks a rule of the preset the command names (such as
+# fips-aws-lc: no other cryptographic library, and aws-lc-rs only with its
+# fips feature). Writes the graph cargo tree printed, a JSON report naming
+# each violation, how the root reaches it and, for a preset's rule, why it
+# matters and how to fix it, and, when asked, JUnit XML and a run record.
 #
 # A cargo tree that fails, or prints a line that doesn't parse, stops the step
 # even with report_only: an empty or unread graph would pass every check.
 
 set -euo pipefail
 
-if [[ -z "${SCRIPT_RUST_SECURITY_LIB:-}" || -z "${SCRIPT_CARGO_TREE_LIB:-}" ]]; then
-    echo "ERROR: The shared helpers were not loaded: SCRIPT_RUST_SECURITY_LIB or SCRIPT_CARGO_TREE_LIB is empty." >&2
+if [[ -z "${SCRIPT_RUST_SECURITY_LIB:-}" || -z "${SCRIPT_CARGO_TREE_LIB:-}" || -z "${SCRIPT_TREE_RULES_LIB:-}" ]]; then
+    echo "ERROR: The shared helpers were not loaded: SCRIPT_RUST_SECURITY_LIB, SCRIPT_CARGO_TREE_LIB or SCRIPT_TREE_RULES_LIB is empty." >&2
     exit 1
 fi
 eval "${SCRIPT_RUST_SECURITY_LIB}"
 eval "${SCRIPT_CARGO_TREE_LIB}"
+eval "${SCRIPT_TREE_RULES_LIB}"
 
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 REACHABLE=$(rs_subst "${PARAM_ONLY_IF_REACHABLE}")
@@ -33,30 +37,17 @@ if ! RS_CARGO=$(command -v cargo); then
 fi
 rs_tree_params
 
-# The forbidden packages and features: patterns where * matches any run of
-# characters and ? any one, against the whole name.
-rs_list_lines forbidden_packages "${PARAM_FORBIDDEN_PACKAGES}"
-PACKAGES=(${RS_LIST[@]+"${RS_LIST[@]}"})
-for pattern in ${PACKAGES[@]+"${PACKAGES[@]}"}; do
-    if ! rs_match "${pattern}" '^[A-Za-z0-9_*?-]+$'; then
-        echo "ERROR: forbidden_packages takes crate names, with * and ? as wildcards, not '${pattern}'." >&2
-        exit 1
+# The rules: forbidden_packages and forbidden_features, where * matches any
+# run of characters and ? any one, against the whole name, and the preset's
+# rules at its tier, with the waivers that accept some of their violations.
+rs_rules_params
+if [[ "${RS_PRESET}" != null ]]; then
+    # shellcheck disable=SC2016 # jq program, not shell
+    jq -r --slurpfile rules <(printf '%s' "${RS_RULES}") '"Preset \(.name) (\(.title)), revision \(.revision), \(.tier) tier: \([$rules[0][] | select(.source == "preset")] | length) rules."' <<< "${RS_PRESET}"
+    if [[ "${RS_WAIVERS}" != "[]" ]]; then
+        jq -r '.[] | "  waiver: \(.rule)\(if .via then " via \(.via | join(", "))" else "" end): \(.reason)"' <<< "${RS_WAIVERS}"
     fi
-done
-rs_list_lines forbidden_features "${PARAM_FORBIDDEN_FEATURES}"
-FEATURES=(${RS_LIST[@]+"${RS_LIST[@]}"})
-for pattern in ${FEATURES[@]+"${FEATURES[@]}"}; do
-    if ! rs_match "${pattern}" '^[A-Za-z0-9_*?-]+:[^:]+$'; then
-        echo "ERROR: forbidden_features takes crate:feature, such as index:writer, with * and ? as wildcards, not '${pattern}'." >&2
-        exit 1
-    fi
-done
-if [[ ${#PACKAGES[@]} -eq 0 && ${#FEATURES[@]} -eq 0 ]]; then
-    echo "ERROR: forbidden_packages and forbidden_features are both empty, so there is nothing to check." >&2
-    exit 1
 fi
-RULES=$(jq -nc --args '$ARGS.positional' ${PACKAGES[@]+"${PACKAGES[@]}"})
-FEATURE_RULES=$(jq -nc --args '$ARGS.positional' ${FEATURES[@]+"${FEATURES[@]}"})
 # The check runs only when only_if_reachable is in the graph of
 # only_if_reachable_from (or of the selection itself), as when a feature only
 # a workspace-wide build unifies matters only if the binary links the crate.
@@ -104,6 +95,12 @@ tree_error() {
 rs_tree_slugs
 INDEX="[]"
 SUITES="[]"
+# The waivers that accepted a violation in some graph, whether any graph was
+# checked (rather than skipped), and the preset rules' violations, for the
+# summary at the end.
+WAIVED_USED="[]"
+EVALUATED=false
+PRESET_VIOLATIONS="[]"
 for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
     manifest=${RS_TREE_MANIFESTS[i]}
     slug=${RS_TREE_SLUGS[i]}
@@ -137,6 +134,8 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
             echo "  Skipped: ${reason}."
         fi
     fi
+    # What evaluate found: {violations, waived, rules}, or {} when skipped.
+    result="{}"
     violations="[]"
     nodes="[]"
     if [[ -z "${verdict}" ]]; then
@@ -144,26 +143,24 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
             || ! rs_tree_roots "${base}.tree.txt.json" "${RS_TREE_PACKAGE}"; then
             tree_error
         fi
-        # Each forbidden package once, and each forbidden feature once per
-        # package, with the first path cargo tree printed to it.
+        # Each forbidden package once a rule, each forbidden feature once a
+        # package, each missing feature once a package, with the first path
+        # cargo tree printed to it, less what a waiver accepts.
         # shellcheck disable=SC2016 # jq program, not shell
-        violations=$(jq -c --slurpfile packages <(printf '%s' "${RULES}") --slurpfile features <(printf '%s' "${FEATURE_RULES}") \
-            "${RS_TREE_JQ}"'$packages[0] as $packages | $features[0] as $features
-            | . as $lines
-            | ([$packages[] as $rule | $lines[] | select(.name | glob_match($rule))
-                    | {rule: $rule, package: .key, feature: null, path}] | unique_by([.rule, .package]))
-            + ([$features[] | (split(":")[0]) as $krate | (split(":")[1:] | join(":")) as $feature | . as $rule
-                    | $lines[] | select(.name | glob_match($krate)) | . as $line | .features[] | select(glob_match($feature))
-                    | {rule: $rule, package: $line.key, feature: ., path: $line.path}] | unique_by([.rule, .package, .feature]))' \
-            "${base}.tree.txt.json")
+        result=$(jq -c --slurpfile rules <(printf '%s' "${RS_RULES}") --slurpfile waivers <(printf '%s' "${RS_WAIVERS}") \
+            "${RS_TREE_JQ}${RS_RULES_JQ}"'evaluate($rules[0]; $waivers[0])' "${base}.tree.txt.json")
+        violations=$(jq -c '.violations' <<< "${result}")
+        PRESET_VIOLATIONS=$(jq -c --slurpfile seen <(printf '%s' "${PRESET_VIOLATIONS}") \
+            "${RS_TREE_JQ}${RS_RULES_JQ}"'$seen[0] + [.violations[] | select(.source == "preset") | {rule, reason, found: found}]' <<< "${result}")
+        WAIVED_USED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '$used[0] + [.waived[].rule] | unique' <<< "${result}")
+        EVALUATED=true
         nodes=$(jq -c "${RS_TREE_JQ}"'nodes' "${base}.tree.txt.json")
         verdict=passed
         if [[ "${violations}" != "[]" ]]; then
             verdict=failed
         fi
         echo "  cargo tree resolved $(jq 'length' <<< "${nodes}") packages."
-        # shellcheck disable=SC2016 # jq program, not shell
-        jq -r '.[] | "  forbidden: \(.package)\(if .feature then " with feature \(.feature)" else "" end) (\(.rule)), reached by \(.path | join(" -> "))"' <<< "${violations}"
+        rs_rules_log <<< "${result}"
     fi
     rm -f "${base}.tree.txt.json" "${base}.reachability.txt.json"
 
@@ -179,31 +176,29 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
     jq -n --arg manifest "${manifest}" --arg cargo "${RS_TOOL_VERSION}" --arg lockfile "${RS_TREE_LOCKFILE}" --arg sha "${sha}" \
         --arg verdict "${verdict}" --arg reason "${reason}" --arg reachable "${REACHABLE}" --arg from "${REACHABLE_FROM}" \
         --slurpfile exceptions <(printf '%s' "${RS_EXCEPTIONS}") --slurpfile runs <(printf '%s' "${RS_TREE_RUNS}") \
-        --slurpfile packages <(printf '%s' "${RULES}") --slurpfile features <(printf '%s' "${FEATURE_RULES}") \
-        --slurpfile nodes <(printf '%s' "${nodes}") --slurpfile violations <(printf '%s' "${violations}") '{
+        --slurpfile packages <(printf '%s' "${RS_FORBIDDEN}") --slurpfile features <(printf '%s' "${RS_FORBIDDEN_FEATURES}") \
+        --slurpfile preset <(printf '%s' "${RS_PRESET}") --slurpfile rules <(printf '%s' "${RS_RULES}") \
+        --slurpfile waivers <(printf '%s' "${RS_WAIVERS}") --slurpfile result <(printf '%s' "${result}") \
+        --slurpfile nodes <(printf '%s' "${nodes}") '$result[0] as $result | {
             command: "tree_forbid", manifest: (if $manifest == "" then null else $manifest end), exceptions: $exceptions[0],
             cargo: $cargo, lockfile: {path: $lockfile, sha256: (if $sha == "" then null else $sha end)}, runs: $runs[0],
-            forbidden_packages: $packages[0], forbidden_features: $features[0],
+            forbidden_packages: $packages[0], forbidden_features: $features[0], preset: $preset[0],
             only_if_reachable: (if $reachable == "" then null else {package: $reachable, from: (if $from == "" then null else $from end)} end),
-            verdict: $verdict, reason: (if $reason == "" then null else $reason end), nodes: $nodes[0], violations: $violations[0]
+            verdict: $verdict, reason: (if $reason == "" then null else $reason end), nodes: $nodes[0],
+            rules: [$rules[0][] | . as $r | . + (([$result.rules[]? | select(.id == $r.id)] | first)
+                // {status: (if $verdict == "skipped" then "skipped" else null end), violations: 0, waived: 0} | {status, violations, waived})],
+            waivers: [$waivers[0][] | . as $w | . + {used: (if $verdict == "skipped" then null else any($result.waived[]?; .rule == $w.rule) end)}],
+            violations: ($result.violations // []), waived: ($result.waived // [])
         }' > "${base}.json"
     RS_REPORTS+=("${base}.json")
     INDEX=$(jq -c --arg manifest "${manifest}" --arg slug "${slug}" --arg report "${base}.json" --arg verdict "${verdict}" \
         --argjson nodes "$(jq 'length' <<< "${nodes}")" --argjson violations "$(jq 'length' <<< "${violations}")" \
-        '. + [{manifest: $manifest, slug: $slug, report: $report, verdict: $verdict, nodes: $nodes, violations: $violations}]' <<< "${INDEX}")
+        --argjson waived "$(jq '.waived // [] | length' <<< "${result}")" \
+        '. + [{manifest: $manifest, slug: $slug, report: $report, verdict: $verdict, nodes: $nodes, violations: $violations, waived: $waived}]' <<< "${INDEX}")
     if [[ "${JUNIT}" == true ]]; then
-        # One test case per forbidden package or feature pattern.
-        # shellcheck disable=SC2016 # jq program, not shell
-        cases=$(jq -c --slurpfile packages <(printf '%s' "${RULES}") --slurpfile features <(printf '%s' "${FEATURE_RULES}") \
-            --arg verdict "${verdict}" --arg reason "${reason}" '$packages[0] as $packages | $features[0] as $features
-            | . as $violations
-            | [($packages[] | {classname: "tree-forbid.package", name: .}), ($features[] | {classname: "tree-forbid.feature", name: .})]
-            | map(.name as $rule | [$violations[] | select(.rule == $rule)] as $found
-                | if $verdict == "skipped" then . + {status: "skipped", message: $reason}
-                  elif ($found | length) > 0 then . + {status: "failed",
-                    message: "forbidden: \([$found[] | .package + (if .feature then " with feature " + .feature else "" end)] | join(", "))",
-                    detail: ([$found[] | .path | join(" -> ")] | join("\n"))}
-                  else . + {status: "passed"} end)' <<< "${violations}")
+        # One test case per rule: each forbidden package and feature pattern,
+        # and each of the preset's rules.
+        cases=$(rs_rules_junit_cases "${verdict}" "${reason}" <<< "${result}")
         suite=${PARAM_REPORT_NAME}
         if [[ "${RS_TREE_MULTI}" == true ]]; then
             suite="${PARAM_REPORT_NAME}-${slug}"
@@ -225,15 +220,31 @@ if [[ "${RS_TREE_MULTI}" == true ]]; then
 fi
 # shellcheck disable=SC2034 # read by rs_run_record
 RS_COUNTS=$(jq -c '{selections: length, nodes: (map(.nodes) | add), violations: (map(.violations) | add),
-    skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
+    waived: (map(.waived) | add), skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
 if [[ "${JUNIT}" == true ]]; then
     rs_junit_suites "${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml" "${SUITES}"
     RS_REPORTS+=("${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml")
 fi
 
+# A waiver that accepted nothing in any graph the step checked: the rule no
+# longer fails there, or the waiver names the wrong rule or via packages.
+UNUSED="[]"
+if [[ "${RS_PRESET}" != null && "${EVALUATED}" == true ]]; then
+    # shellcheck disable=SC2016 # jq program, not shell
+    UNUSED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '[.[] | select(.rule as $r | $used[0] | index($r) | not)]' <<< "${RS_WAIVERS}")
+    RS_COUNTS=$(jq -c --argjson unused "$(jq 'length' <<< "${UNUSED}")" '. + {unused_waivers: $unused}' <<< "${RS_COUNTS}")
+fi
+if [[ "${RS_PRESET}" != null ]]; then
+    # shellcheck disable=SC2016,SC2034 # jq program, not shell; read by rs_run_record
+    RS_RUN_PRESET=$(jq -c --slurpfile rules <(printf '%s' "${RS_RULES}") --slurpfile waivers <(printf '%s' "${RS_WAIVERS}") \
+        --slurpfile used <(printf '%s' "${WAIVED_USED}") --argjson evaluated "${EVALUATED}" \
+        '. + {rules: [$rules[0][] | select(.source == "preset") | .id],
+            waivers: [$waivers[0][] | . + {used: (if $evaluated then (.rule as $r | $used[0] | index($r) != null) else null end)}]}' <<< "${RS_PRESET}")
+fi
+
 FINDINGS=false
 OUTCOME=passed
-if [[ "$(jq '.violations' <<< "${RS_COUNTS}")" -gt 0 ]]; then
+if [[ "$(jq '.violations' <<< "${RS_COUNTS}")" -gt 0 || ( "${RS_UNUSED_WAIVERS}" == deny && "${UNUSED}" != "[]" ) ]]; then
     FINDINGS=true
     OUTCOME=findings
     if [[ "${REPORT_ONLY}" == true ]]; then
@@ -249,11 +260,60 @@ if [[ "${OUTCOME}" == skipped ]]; then
     echo "Skipped: ${REACHABLE} is not in the graph of ${REACHABLE_FROM:-${RS_TREE_PACKAGE:-the selection}}, so nothing was checked."
     exit 0
 fi
+
+LEVEL=ERROR
+if [[ "${REPORT_ONLY}" == true ]]; then
+    LEVEL=WARN
+fi
+# Each broken rule of the preset once, with why it matters: the log above has
+# each violation's path and the fix.
+if [[ "${PRESET_VIOLATIONS}" != "[]" ]]; then
+    # shellcheck disable=SC2016 # jq program, not shell
+    jq -r --arg level "${LEVEL}" "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $all | [.[].rule] | unique_in_order(.)[] as $rule | [$all[] | select(.rule == $rule)]
+        | "\($level): \($rule): \(.[0].reason) Found: \([.[].found] | unique_in_order(.) | join(", "))."' \
+        <<< "${PRESET_VIOLATIONS}" >&2
+    DOCS=$(jq -r '.docs // empty' <<< "${RS_PRESET}")
+    if [[ -n "${DOCS}" ]]; then
+        echo "${LEVEL}: Each rule's fix is in the log above, and in ${DOCS}." >&2
+    fi
+fi
+if [[ "${UNUSED}" != "[]" && "${RS_UNUSED_WAIVERS}" != allow ]]; then
+    UNUSED_LEVEL=WARN
+    if [[ "${RS_UNUSED_WAIVERS}" == deny ]]; then
+        UNUSED_LEVEL=${LEVEL}
+    fi
+    # shellcheck disable=SC2016 # jq program, not shell
+    jq -r --arg level "${UNUSED_LEVEL}" '.[] | "\($level): preset_waivers waives \(.rule)\(if .via then " via \(.via | join(", "))" else "" end), which accepted no violation in any graph this step checked. Remove it, or check its rule and via packages."' \
+        <<< "${UNUSED}" >&2
+fi
+
+TOTAL=$(jq '.violations' <<< "${RS_COUNTS}")
 MESSAGE="cargo tree's graph holds no forbidden package or feature."
-if [[ "${FINDINGS}" == true ]]; then
-    MESSAGE="cargo tree's graph holds $(jq '.violations' <<< "${RS_COUNTS}") forbidden packages or features."
+if [[ "${RS_PRESET}" != null ]]; then
+    PRESET_LABEL=$(jq -r '"\(.name) (revision \(.revision), \(.tier) tier)"' <<< "${RS_PRESET}")
+    MESSAGE="cargo tree's graph breaks no rule of preset ${PRESET_LABEL}."
+    if [[ "${RS_RULES}" != "$(jq -c '[.[] | select(.source == "preset")]' <<< "${RS_RULES}")" ]]; then
+        MESSAGE="cargo tree's graph breaks no rule of preset ${PRESET_LABEL}, and holds no forbidden package or feature."
+    fi
+fi
+if [[ "${TOTAL}" -gt 0 ]]; then
+    MESSAGE="cargo tree's graph holds ${TOTAL} forbidden packages or features."
+    if [[ "${RS_PRESET}" != null ]]; then
+        PRESET_COUNT=$(jq 'length' <<< "${PRESET_VIOLATIONS}")
+        PARTS=""
+        if [[ "${PRESET_COUNT}" -gt 0 ]]; then
+            BROKEN=$(jq '[.[].rule] | unique | length' <<< "${PRESET_VIOLATIONS}")
+            PARTS="breaks ${BROKEN} rule(s) of preset ${PRESET_LABEL}, with ${PRESET_COUNT} violation(s)"
+        fi
+        if [[ "${TOTAL}" -gt "${PRESET_COUNT}" ]]; then
+            PARTS="${PARTS:+${PARTS}, and }holds $((TOTAL - PRESET_COUNT)) forbidden packages or features"
+        fi
+        MESSAGE="cargo tree's graph ${PARTS}."
+    fi
     if [[ "${RS_TREE_MULTI}" == true ]]; then
         MESSAGE="${MESSAGE} In: $(jq -r '[.[] | select(.verdict == "failed") | .manifest] | join(", ")' <<< "${INDEX}")."
     fi
+elif [[ "${FINDINGS}" == true ]]; then
+    MESSAGE="preset_waivers has $(jq 'length' <<< "${UNUSED}") unused waivers, and unused_waivers is deny."
 fi
 rs_gate "${FINDINGS}" "${REPORT_ONLY}" "${MESSAGE}"

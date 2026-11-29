@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rust-security-orb preset catalog, format 1",
+  "description": "src/scripts/lib/tree_presets.json: the presets tree_forbid checks with its preset parameter, and their rules. tests/presets_test.sh validates the catalog against this schema, then checks what a schema can't: unique IDs, a remedy for every preset a rule is in, each preset's rules_sha256, and that docs/presets.md is generated from it.",
+  "type": "object",
+  "required": ["format", "docs", "presets", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": 1 },
+    "docs": { "description": "Where the generated rule reference is published; the log points there.", "type": "string", "pattern": "^https://" },
+    "presets": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["title", "summary", "caveats", "revision", "rules_sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "minLength": 1 },
+          "summary": { "description": "What the preset is for, and what it checks.", "type": "string", "minLength": 1 },
+          "caveats": { "description": "What a passing check doesn't show.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+          "revision": { "description": "Raised by one whenever a change to the preset's rules changes what they check; reports and run records name it.", "type": "integer", "minimum": 1 },
+          "rules_sha256": { "description": "The SHA-256 of what the preset's rules check (tests/presets_test.sh prints it), so a change to them can't go in without a new revision.", "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "presets", "tier", "effect", "reason", "remedy", "references"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "description": "What waivers, reports and the log name the rule by. Never reused for another rule.", "type": "string", "pattern": "^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$" },
+          "title": { "type": "string", "minLength": 1 },
+          "presets": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+          "tier": { "enum": ["standard", "strict"] },
+          "effect": { "enum": ["forbid", "require"] },
+          "packages": {
+            "description": "Package name patterns, as tree_forbid's forbidden_packages takes them: * matches any run of characters and ? any one.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
+          },
+          "features": {
+            "description": "crate:feature patterns, as tree_forbid's forbidden_features takes them.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+:[^:]+$" }
+          },
+          "if_present": {
+            "description": "For a rule that requires packages: the packages whose presence makes it apply. Without it, the packages are always required.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
+          },
+          "reason": { "description": "Why a violation matters, in a sentence or two.", "type": "string", "minLength": 1 },
+          "remedy": {
+            "description": "How to fix a violation: one text for every preset, or one per preset the rule is in.",
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }
+            ]
+          },
+          "references": { "type": "array", "items": { "type": "string", "pattern": "^https://" } }
+        },
+        "oneOf": [
+          { "required": ["packages"], "not": { "required": ["features"] } },
+          { "required": ["features"], "not": { "anyOf": [{ "required": ["packages"] }, { "required": ["if_present"] }] } }
+        ],
+        "if": { "properties": { "effect": { "const": "forbid" } } },
+        "then": { "not": { "required": ["if_present"] } }
+      }
+    }
+  }
+}

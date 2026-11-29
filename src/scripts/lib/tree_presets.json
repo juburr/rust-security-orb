@@ -1,0 +1,260 @@
+{
+  "format": 1,
+  "docs": "https://github.com/juburr/rust-security-orb/blob/main/docs/presets.md",
+  "presets": {
+    "fips-aws-lc": {
+      "title": "FIPS 140 with AWS-LC",
+      "summary": "For builds whose cryptography comes from AWS-LC's FIPS module, through aws-lc-rs with its fips feature, usually as rustls's crypto provider. Forbids the other cryptographic libraries and rustls providers, and requires the FIPS build of aws-lc-rs and rustls wherever they are linked.",
+      "caveats": [
+        "A dependency graph shows what is linked, not how it is used: it can't tell whether the program selects the FIPS provider at run time (rustls::crypto::default_fips_provider()), or whether a crate it permits is used for a security purpose.",
+        "With aws-lc-rs's fips feature, aws-lc-sys (AWS-LC's non-FIPS build) can stay in the graph beside aws-lc-fips-sys, so this preset doesn't forbid it. Inspect the shipped binary to confirm which module it links.",
+        "Passing is evidence for an assessment, not a FIPS 140 validation of the build."
+      ],
+      "revision": 1,
+      "rules_sha256": "d9a2d75db852a1bddd014029b2441c89e9abb9458fd6e524a9cdf98344fcfcd5"
+    },
+    "fips-openssl": {
+      "title": "FIPS 140 with OpenSSL",
+      "summary": "For builds that use the system's OpenSSL with a FIPS 140-validated provider, through the openssl crate, native-tls (which uses OpenSSL on Linux) or a rustls provider built on OpenSSL. Forbids the other cryptographic libraries and rustls providers, and an OpenSSL compiled into the build.",
+      "caveats": [
+        "Whether OpenSSL loads its FIPS provider is run-time configuration (openssl.cnf, or the system's FIPS mode), which no dependency graph shows.",
+        "native-tls uses OpenSSL on Linux, but the platform's own TLS library on Windows and macOS. With target all, those targets' dependencies are in the graph too; this preset doesn't judge them.",
+        "Passing is evidence for an assessment, not a FIPS 140 validation of the build."
+      ],
+      "revision": 1,
+      "rules_sha256": "d693204c756d1c45abfe741e6b435f742b48c970e288dce5ce1eac43ceafb1d9"
+    }
+  },
+  "rules": [
+    {
+      "id": "FIPS-BACKEND-RING",
+      "title": "ring",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["ring"],
+      "reason": "ring implements its own cryptography and is not a FIPS 140-validated module.",
+      "remedy": {
+        "fips-aws-lc": "Switch the crate that depends on ring (cargo tree -i ring shows which) to its aws-lc-rs backend. For rustls, turn off its default features and enable fips; for crates that configure rustls, enable their aws-lc-rs or fips feature instead of ring.",
+        "fips-openssl": "Switch the crate that depends on ring (cargo tree -i ring shows which) to an OpenSSL-backed alternative, such as its native-tls feature, or a rustls crypto provider built on OpenSSL."
+      },
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-BORINGSSL",
+      "title": "BoringSSL",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["boring", "boring-sys"],
+      "reason": "BoringSSL is a second cryptographic library beside the module this preset selects.",
+      "remedy": "Use the TLS and cryptography of the selected module instead of the crate that pulls BoringSSL in.",
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-RUSTCRYPTO-PROVIDER",
+      "title": "rustls-rustcrypto",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["rustls-rustcrypto"],
+      "reason": "rustls-rustcrypto is a rustls crypto provider built on pure-Rust RustCrypto crates, which are not a FIPS 140-validated module.",
+      "remedy": {
+        "fips-aws-lc": "Use rustls's aws-lc-rs provider with its fips feature.",
+        "fips-openssl": "Use a rustls crypto provider built on OpenSSL, or native-tls."
+      },
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-LIBSODIUM",
+      "title": "libsodium",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["sodiumoxide", "libsodium-sys", "libsodium-sys-stable"],
+      "reason": "libsodium is not a FIPS 140-validated module, and most of its algorithms aren't FIPS-approved.",
+      "remedy": "Use the equivalent operations of the selected module, with FIPS-approved algorithms.",
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-ORION",
+      "title": "orion",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["orion"],
+      "reason": "orion implements its own cryptography and is not a FIPS 140-validated module.",
+      "remedy": "Use the equivalent operations of the selected module.",
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-MBEDTLS",
+      "title": "Mbed TLS",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["mbedtls", "mbedtls-sys-auto"],
+      "reason": "Mbed TLS is a second cryptographic library beside the module this preset selects.",
+      "remedy": "Use the TLS and cryptography of the selected module instead.",
+      "references": []
+    },
+    {
+      "id": "FIPS-OPENSSL-VENDORED",
+      "title": "OpenSSL compiled into the build",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["openssl-src"],
+      "reason": "openssl-src compiles OpenSSL from source into the build. A FIPS 140 validation covers a specific build of a module, which an OpenSSL compiled this way is not.",
+      "remedy": {
+        "fips-aws-lc": "Remove the dependency on OpenSSL (see FIPS-BACKEND-OPENSSL).",
+        "fips-openssl": "Turn off the vendored feature of openssl or openssl-sys, and of any crate that forwards it (such as native-tls's vendored feature), so the build links the system's OpenSSL."
+      },
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-OPENSSL",
+      "title": "OpenSSL",
+      "presets": ["fips-aws-lc"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["openssl", "openssl-sys"],
+      "reason": "OpenSSL is a second cryptographic library beside AWS-LC: with this preset, cryptography comes from AWS-LC's FIPS module only.",
+      "remedy": "Switch the crate that depends on OpenSSL to its rustls (aws-lc-rs) feature. If OpenSSL's FIPS provider is the module you rely on, use the fips-openssl preset instead.",
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-NATIVE-TLS",
+      "title": "native-tls",
+      "presets": ["fips-aws-lc"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["native-tls"],
+      "reason": "native-tls uses the platform's TLS library (OpenSSL on Linux), not AWS-LC.",
+      "remedy": "Switch the crate that depends on native-tls to its rustls feature, with rustls's fips feature on.",
+      "references": []
+    },
+    {
+      "id": "FIPS-AWS-LC-RS-FIPS",
+      "title": "aws-lc-rs without fips",
+      "presets": ["fips-aws-lc"],
+      "tier": "standard",
+      "effect": "require",
+      "features": ["aws-lc-rs:fips"],
+      "reason": "aws-lc-rs is built without its fips feature, so it uses AWS-LC's non-FIPS build.",
+      "remedy": "Enable aws-lc-rs's fips feature, directly or through the crate that depends on it (for rustls, its fips feature).",
+      "references": []
+    },
+    {
+      "id": "FIPS-RUSTLS-FIPS",
+      "title": "rustls without fips",
+      "presets": ["fips-aws-lc"],
+      "tier": "standard",
+      "effect": "require",
+      "features": ["rustls:fips"],
+      "reason": "rustls is built without its fips feature, so its aws-lc-rs provider isn't the FIPS build.",
+      "remedy": "Enable rustls's fips feature (with its default features off, so ring isn't enabled), and build client and server configurations with rustls::crypto::default_fips_provider().",
+      "references": []
+    },
+    {
+      "id": "FIPS-BACKEND-AWS-LC",
+      "title": "AWS-LC",
+      "presets": ["fips-openssl"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["aws-lc-rs", "aws-lc-sys", "aws-lc-fips-sys"],
+      "reason": "AWS-LC is a second cryptographic library beside OpenSSL: with this preset, cryptography comes from OpenSSL's FIPS provider only.",
+      "remedy": "Turn off the aws-lc-rs backend of the crate that pulls it in (for rustls, its default features). If AWS-LC's FIPS module is the module you rely on, use the fips-aws-lc preset instead.",
+      "references": []
+    },
+    {
+      "id": "FIPS-RUSTLS-OPENSSL-PROVIDER",
+      "title": "rustls without an OpenSSL provider",
+      "presets": ["fips-openssl"],
+      "tier": "standard",
+      "effect": "require",
+      "packages": ["rustls-openssl"],
+      "if_present": ["rustls"],
+      "reason": "rustls is in the graph, but without a crypto provider built on OpenSSL: its built-in providers, ring and aws-lc-rs, are forbidden here.",
+      "remedy": "Add rustls-openssl and install its provider as the process's default before building any rustls configuration, or use native-tls instead of rustls.",
+      "references": []
+    },
+    {
+      "id": "FIPS-PRIMITIVE-SYMMETRIC",
+      "title": "Pure-Rust block ciphers and their modes",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["aes", "aes-gcm", "aes-gcm-siv", "aes-siv", "aes-kw", "ccm", "cbc", "ctr", "cfb-mode", "ofb", "xts-mode", "des"],
+      "reason": "A pure-Rust implementation of a cipher or cipher mode, outside the validated module.",
+      "remedy": "Use the cipher from the selected module. If the crate isn't used to protect data, waive the rule with that reason, scoped with via to the crate that uses it.",
+      "references": []
+    },
+    {
+      "id": "FIPS-PRIMITIVE-CHACHA",
+      "title": "ChaCha20, Salsa20 and Poly1305",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["chacha20", "chacha20poly1305", "salsa20", "xsalsa20poly1305", "poly1305", "crypto_box", "crypto_secretbox"],
+      "reason": "ChaCha20, Salsa20 and Poly1305 are not FIPS-approved algorithms, and these crates are outside the validated module.",
+      "remedy": "Use an approved algorithm, such as AES-GCM, from the selected module. If the crate isn't used to protect data, waive the rule with that reason, scoped with via to the crate that uses it.",
+      "references": []
+    },
+    {
+      "id": "FIPS-PRIMITIVE-HASH",
+      "title": "Pure-Rust hash functions",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["sha1", "sha2", "sha3", "md-5", "md5", "blake2", "blake3", "ripemd", "sm3"],
+      "reason": "A pure-Rust hash function, outside the validated module.",
+      "remedy": "Hash with the selected module for any security purpose. Hashing for something else, such as a cache key or a checksum, doesn't need a validated module: waive the rule with that reason, scoped with via to the crate that does it.",
+      "references": []
+    },
+    {
+      "id": "FIPS-PRIMITIVE-MAC-KDF",
+      "title": "Pure-Rust MACs and key derivation",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["hmac", "cmac", "hkdf", "pbkdf2"],
+      "reason": "A pure-Rust MAC or key derivation function, outside the validated module.",
+      "remedy": "Use HMAC, HKDF or PBKDF2 from the selected module.",
+      "references": []
+    },
+    {
+      "id": "FIPS-PRIMITIVE-PASSWORD-HASHING",
+      "title": "Password hashing",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["argon2", "bcrypt", "scrypt", "password-hash"],
+      "reason": "Argon2, bcrypt and scrypt are not FIPS-approved, and these crates are outside the validated module.",
+      "remedy": "Derive password hashes with PBKDF2 from the selected module.",
+      "references": []
+    },
+    {
+      "id": "FIPS-PRIMITIVE-PUBLIC-KEY",
+      "title": "Pure-Rust public-key cryptography",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["rsa", "dsa", "ecdsa", "p256", "p384", "p521", "k256", "ed25519-dalek", "x25519-dalek", "curve25519-dalek", "ed448-goldilocks"],
+      "reason": "A pure-Rust implementation of signatures or key agreement, outside the validated module.",
+      "remedy": "Sign, verify and agree on keys with the selected module.",
+      "references": []
+    },
+    {
+      "id": "FIPS-PRIMITIVE-POST-QUANTUM",
+      "title": "Pure-Rust post-quantum cryptography",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["ml-kem", "ml-dsa", "slh-dsa", "pqcrypto", "pqcrypto-*"],
+      "reason": "A pure-Rust implementation of a post-quantum algorithm, outside the validated module.",
+      "remedy": "Use ML-KEM or ML-DSA from the selected module where it offers them.",
+      "references": []
+    }
+  ]
+}

@@ -548,6 +548,9 @@ rs_gate() {
 #   RS_COUNTS        a JSON object of the command's counts
 #   RS_EXCEPTIONS    the exceptions a check guards, as a JSON array (the
 #                    tree commands); the record has no exceptions without it
+#   RS_RUN_PRESET    the preset tree_forbid checked, with its rules and
+#                    waivers, as a JSON object; the record has no preset
+#                    without it
 # OUTCOME is passed, findings, findings-reported (findings with report_only),
 # skipped (a check whose precondition didn't hold) or error.
 rs_run_record() {
@@ -622,7 +625,8 @@ rs_run_record() {
         --argjson tool "${tool_json}" --argjson toolchain "${toolchain}" --argjson db "${db_json}" --argjson ci "$(rs_ci_json)" \
         --slurpfile others <(printf '%s' "${others}") --slurpfile inputs <(printf '%s' "${inputs}") \
         --slurpfile reports <(printf '%s' "${reports}") --slurpfile counts <(printf '%s' "${RS_COUNTS:-null}") \
-        --slurpfile args <(printf '%s' "${args}") --slurpfile exceptions <(printf '%s' "${RS_EXCEPTIONS:-null}") '{
+        --slurpfile args <(printf '%s' "${args}") --slurpfile exceptions <(printf '%s' "${RS_EXCEPTIONS:-null}") \
+        --slurpfile preset <(printf '%s' "${RS_RUN_PRESET:-null}") '{
             schema: "https://github.com/juburr/rust-security-orb/blob/main/schemas/run-record.v1.json",
             command: $command, outcome: $outcome, exit_code: $code,
             started_at: $started, finished_at: $finished,
@@ -630,7 +634,8 @@ rs_run_record() {
             working_directory: $cwd,
             tool: $tool, other_tools: $others[0], arguments: $args[0], toolchain: $toolchain,
             advisory_db: $db, inputs: $inputs[0], counts: $counts[0], reports: $reports[0]
-        } + (if $exceptions[0] == null then {} else {exceptions: $exceptions[0]} end)' > "${file}"; then
+        } + (if $exceptions[0] == null then {} else {exceptions: $exceptions[0]} end)
+          + (if $preset[0] == null then {} else {preset: $preset[0]} end)' > "${file}"; then
         echo "WARN: Could not write the run record ${file}." >&2
         return 0
     fi

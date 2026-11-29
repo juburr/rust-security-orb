@@ -1,0 +1,28 @@
+[package]
+name = "rso-crypto-fixture"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Test fixture for rust-security-orb's presets: a binary whose cryptographic backend depends on its features."
+
+# Each feature picks one way to get TLS, so a preset can be checked against a
+# graph that should pass it and graphs that should fail it. Nothing here is
+# built: tree_forbid reads the graph cargo tree resolves.
+[features]
+# rustls on aws-lc-rs, both with their fips features: passes fips-aws-lc.
+fips = ["dep:rustls", "rustls/fips", "rustls/std"]
+# rustls on aws-lc-rs without fips: fails fips-aws-lc's FIPS-AWS-LC-RS-FIPS and FIPS-RUSTLS-FIPS.
+aws-lc-non-fips = ["dep:rustls", "rustls/aws_lc_rs", "rustls/std"]
+# rustls on ring: fails FIPS-BACKEND-RING in both presets.
+ring = ["dep:rustls", "rustls/ring", "rustls/std"]
+# The system's OpenSSL: passes fips-openssl, fails fips-aws-lc's FIPS-BACKEND-OPENSSL.
+openssl = ["dep:openssl"]
+# OpenSSL compiled into the build: fails FIPS-OPENSSL-VENDORED in both presets.
+openssl-vendored = ["openssl", "openssl/vendored"]
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, optional = true }
+openssl = { version = "0.10", optional = true }
+
+[workspace]

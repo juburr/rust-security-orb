@@ -53,13 +53,16 @@ SCALARS=(
     base binary input JSONL lockfile manifest MANIFEST name output path relative role slug SLUG_LIST suite url
     PARAM_REPORT_NAME RS_AUDIT_CONFIG RS_DB RS_DECODER RS_PROGRAM_NAME RS_TREE_LOCKFILE
     INVERT REACHABLE REACHABLE_FROM SUBJECT spec id value word prefix class mode command
+    # A preset's name, title, tier and documentation URL, and one waiver's
+    # via list, which its author writes on one line.
+    title tier docs via
     # Verdicts, outcomes, flags and the messages that explain them.
-    verdict outcome reason IF_ABSENT REQUIRE_REASONS match present
+    verdict outcome reason IF_ABSENT REQUIRE_REASONS match present EVALUATED LEVEL UNUSED_LEVEL
     # Versions, hashes, times and CI identifiers.
     version RS_TOOL_VERSION sha RS_PROGRAM_SHA256 started
     CIRCLE_BUILD_URL CIRCLE_JOB CIRCLE_SHA1 GITHUB_SERVER_URL GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_JOB
     # Exit codes and numbers.
-    code rc RC DEPTH package_count
+    code rc RC DEPTH package_count revision
     # JSON objects of a fixed shape: per-check counts, an install record, a
     # tool, the toolchain, the advisory database.
     counts install program tool_json toolchain db_json

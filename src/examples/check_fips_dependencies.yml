@@ -1,0 +1,46 @@
+description: >
+  Check that a FIPS 140 build gets its cryptography from one validated module:
+  tree_forbid's fips-aws-lc preset forbids ring, OpenSSL and the other
+  cryptographic libraries, and requires aws-lc-rs and rustls with their fips
+  features, in the graph the shipped binary links (fips-openssl does the same
+  for the system's OpenSSL). Each violation names its rule, the path to it, why
+  it matters and how to fix it. The strict tier adds rules against pure-Rust
+  cryptographic algorithms; a waiver accepts one, with a reason, only beneath
+  the package via names. A preset reads the graph, not how the program uses it:
+  passing is evidence for an assessment, not a FIPS 140 validation.
+
+usage:
+  version: 2.1
+  orbs:
+    rust-security: juburr/rust-security-orb@0.3.2
+  jobs:
+    fips:
+      docker:
+        - image: cimg/rust:1.99
+      steps:
+        - checkout
+        - rust-security/tree_forbid:
+            report_name: fips-server
+            package: server
+            edges: no-dev
+            preset: fips-aws-lc
+            junit: true
+            run_record: true
+            store_artifacts: false
+        - rust-security/tree_forbid:
+            report_name: fips-server-strict
+            package: server
+            edges: no-dev
+            preset: fips-aws-lc
+            preset_tier: strict
+            preset_waivers: |
+              FIPS-PRIMITIVE-HASH via cache-key: SHA-256 names cached artifacts; nothing relies on it for security.
+            unused_waivers: deny
+            junit: true
+            run_record: true
+            store_artifacts: false
+        - rust-security/store_reports
+  workflows:
+    security:
+      jobs:
+        - fips

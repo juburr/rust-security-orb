@@ -1,0 +1,111 @@
+{
+  "format": 1,
+  "docs": "https://example.test/presets.md",
+  "presets": {
+    "test-a": {
+      "title": "Test A",
+      "summary": "A preset with a rule of every kind, for tests/commands_test.sh.",
+      "caveats": ["None."],
+      "revision": 3,
+      "rules_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "test-b": {
+      "title": "Test B",
+      "summary": "A second preset, sharing one rule with test-a.",
+      "caveats": ["None."],
+      "revision": 1,
+      "rules_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "rules": [
+    {
+      "id": "T-FORBID-ACME",
+      "title": "acme",
+      "presets": ["test-a", "test-b"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["acme", "acme-*"],
+      "reason": "acme is not allowed here.",
+      "remedy": {"test-a": "Fix it the A way.", "test-b": "Fix it the B way."},
+      "references": []
+    },
+    {
+      "id": "T-FORBID-WRITER",
+      "title": "index's writer",
+      "presets": ["test-a"],
+      "tier": "standard",
+      "effect": "forbid",
+      "features": ["index:writer"],
+      "reason": "The writer must not ship.",
+      "remedy": "Turn off index's writer feature.",
+      "references": []
+    },
+    {
+      "id": "T-REQUIRE-SERDE-STD",
+      "title": "serde without std",
+      "presets": ["test-a"],
+      "tier": "standard",
+      "effect": "require",
+      "features": ["serde:std"],
+      "reason": "serde needs std.",
+      "remedy": "Enable serde's std feature.",
+      "references": []
+    },
+    {
+      "id": "T-REQUIRE-ITOA-FAST",
+      "title": "itoa without fast",
+      "presets": ["test-a"],
+      "tier": "standard",
+      "effect": "require",
+      "features": ["itoa:fast"],
+      "reason": "itoa must be fast.",
+      "remedy": "Enable itoa's fast feature.",
+      "references": []
+    },
+    {
+      "id": "T-REQUIRE-GUARD",
+      "title": "alt without guard",
+      "presets": ["test-a"],
+      "tier": "standard",
+      "effect": "require",
+      "packages": ["guard"],
+      "if_present": ["alt"],
+      "reason": "alt needs guard beside it.",
+      "remedy": "Add guard.",
+      "references": []
+    },
+    {
+      "id": "T-REQUIRE-NOTHERE",
+      "title": "nothere without x",
+      "presets": ["test-a"],
+      "tier": "standard",
+      "effect": "require",
+      "features": ["nothere:x"],
+      "reason": "nothere needs x.",
+      "remedy": "Enable nothere's x feature.",
+      "references": []
+    },
+    {
+      "id": "T-STRICT-PROC-MACRO",
+      "title": "proc-macro2",
+      "presets": ["test-a"],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": ["proc-macro2"],
+      "reason": "Strictly, no proc-macro2.",
+      "remedy": "Remove it.",
+      "references": []
+    },
+    {
+      "id": "T-B-ALT",
+      "title": "alt",
+      "presets": ["test-b"],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": ["alt"],
+      "reason": "B forbids alt.",
+      "remedy": "Remove alt.",
+      "references": []
+    }
+  ]
+}

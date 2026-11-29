@@ -33,11 +33,11 @@ jobs:
           persist-credentials: false
       - name: Run the offline tests
         run: |
-          # commands_test.sh validates run records with Python's jsonschema.
+          # commands_test.sh and presets_test.sh validate with Python's jsonschema.
           python3 -m venv "${RUNNER_TEMP}/venv"
           "${RUNNER_TEMP}/venv/bin/pip" install --quiet jsonschema==4.26.0
           export PATH="${RUNNER_TEMP}/venv/bin:${PATH}"
-          for test in tests/actions_test.sh tests/install_test.sh tests/env_subst_test.sh tests/shell_conventions_test.sh tests/wiring_test.sh tests/commands_test.sh; do
+          for test in tests/actions_test.sh tests/install_test.sh tests/env_subst_test.sh tests/shell_conventions_test.sh tests/wiring_test.sh tests/commands_test.sh tests/presets_test.sh; do
             echo "=== ${test}"
             bash "${test}"
           done
@@ -509,6 +509,8 @@ jobs:
   # never ship in the backend-a build, as a package and as a feature, and
   # smallvec's only dependent is the fixture (in the standalone workspace
   # too, through {root}), until the default feature that links it is off.
+  # The FIPS presets pass the crypto fixture's graphs built for them, accept
+  # a waived violation, and fail the others.
   graph:
     runs-on: ubuntu-24.04
     steps:
@@ -576,6 +578,44 @@ jobs:
           store_artifacts: false
           report_name: expect-smallvec-absent
           output_dir: ${{ runner.temp }}/reports/graph
+      - uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-aws-lc
+          preset_tier: strict
+          features: fips
+          edges: no-dev
+          junit: true
+          run_record: true
+          store_artifacts: false
+          report_name: preset-fips-aws-lc
+          output_dir: ${{ runner.temp }}/reports/graph
+      - uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-openssl
+          features: openssl
+          edges: no-dev
+          junit: true
+          run_record: true
+          store_artifacts: false
+          report_name: preset-fips-openssl
+          output_dir: ${{ runner.temp }}/reports/graph
+      - uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-aws-lc
+          features: fips openssl
+          edges: no-dev
+          preset_waivers: |
+            # openssl and openssl-sys, only where the fixture and openssl link them.
+            FIPS-BACKEND-OPENSSL via rso-crypto-fixture, openssl: a test of waivers on a real graph
+          unused_waivers: deny
+          junit: true
+          run_record: true
+          store_artifacts: false
+          report_name: preset-waived
+          output_dir: ${{ runner.temp }}/reports/graph
       - name: Verify the graph reports
         working-directory: ${{ runner.temp }}/reports/graph
         run: |
@@ -587,6 +627,48 @@ jobs:
           jq -e '.exceptions == ["RUSTSEC-2021-0003"] and .outcome == "passed"' expect-smallvec.run-record.json
           jq -e '[.selections[] | "\(.slug) \(.verdict)"] == ["root passed", "standalone passed"]' expect-smallvec-root.json
           jq -e '.present == false and .verdict == "passed"' expect-smallvec-absent.json
+          jq -e '.verdict == "passed" and .preset.name == "fips-aws-lc" and .preset.tier == "strict"
+            and ([.rules[] | select(.source == "preset") | .status] | all(. == "passed" or . == "not-applicable"))
+            and ([.nodes[].name] | index("aws-lc-fips-sys"))' preset-fips-aws-lc.json
+          jq -e '.preset.name == "fips-aws-lc" and .preset.revision >= 1 and (.preset.rules | index("FIPS-BACKEND-RING"))' preset-fips-aws-lc.run-record.json
+          grep -q '<testcase classname="tree-forbid.preset.fips-aws-lc" name="FIPS-AWS-LC-RS-FIPS"></testcase>' junit/preset-fips-aws-lc.xml
+          jq -e '.verdict == "passed" and .preset.name == "fips-openssl"' preset-fips-openssl.json
+          jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-BACKEND-OPENSSL"]
+            and ([.waived[].package | split("@")[0]] | sort) == ["openssl", "openssl-sys"]' preset-waived.json
+          jq -e '.preset.waivers[0].used == true and .counts.waived == 2' preset-waived.run-record.json
+      - name: Check fips-aws-lc against rustls on ring, which must fail
+        id: preset-ring
+        continue-on-error: true
+        uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-aws-lc
+          features: ring
+          edges: no-dev
+          store_artifacts: false
+          output_dir: ${{ runner.temp }}/failing/preset-ring
+      - name: Check fips-aws-lc against aws-lc-rs without fips, which must fail
+        id: preset-non-fips
+        continue-on-error: true
+        uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-aws-lc
+          features: aws-lc-non-fips
+          edges: no-dev
+          store_artifacts: false
+          output_dir: ${{ runner.temp }}/failing/preset-non-fips
+      - name: Check fips-openssl against a vendored OpenSSL, which must fail
+        id: preset-vendored
+        continue-on-error: true
+        uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-openssl
+          features: openssl-vendored
+          edges: no-dev
+          store_artifacts: false
+          output_dir: ${{ runner.temp }}/failing/preset-vendored
       - name: Forbid backend b with every feature on, which must fail
         id: forbid-all
         continue-on-error: true
@@ -631,10 +713,15 @@ jobs:
           output_dir: ${{ runner.temp }}/failing/stale
       - name: Verify what must fail failed
         env:
-          OUTCOMES: ${{ steps.forbid-all.outcome }} ${{ steps.expect-absent.outcome }} ${{ steps.forbid-stale.outcome }}
+          OUTCOMES: >-
+            ${{ steps.forbid-all.outcome }} ${{ steps.expect-absent.outcome }} ${{ steps.forbid-stale.outcome }}
+            ${{ steps.preset-ring.outcome }} ${{ steps.preset-non-fips.outcome }} ${{ steps.preset-vendored.outcome }}
           FAILING: ${{ runner.temp }}/failing
         run: |
-          [[ "${OUTCOMES}" == "failure failure failure" ]]
+          [[ "${OUTCOMES}" == "failure failure failure failure failure failure" ]]
+          jq -e '[.violations[].rule] | index("FIPS-BACKEND-RING")' "${FAILING}/preset-ring/tree-forbid.json"
+          jq -e '[.violations[] | select(.kind == "missing-feature") | .rule] | index("FIPS-AWS-LC-RS-FIPS")' "${FAILING}/preset-non-fips/tree-forbid.json"
+          jq -e '[.violations[].rule] == ["FIPS-OPENSSL-VENDORED"] and (.violations[0].remedy | length > 0)' "${FAILING}/preset-vendored/tree-forbid.json"
           jq -e '.verdict == "failed"' "${FAILING}/forbid-all/tree-forbid.json"
           jq -e '.outcome == "error" and .exit_code == 101' "${FAILING}/stale/tree-forbid.run-record.json"
       - if: always()
