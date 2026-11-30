@@ -3315,6 +3315,24 @@ for extra in "rustls-ccm" "rustls-wolfcrypt-provider"; do
     done
 done
 
+# Cross-compiling, cargo builds a package for the host (here, beneath the
+# cookie build dependency) and for the target as two nodes, with the same
+# features but each with its own dependencies: sha2 is only beneath the host
+# bridge, so beneath cookie, and the target bridge's edges aren't the host's.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1bridge v1.0.0|" "1cookie v0.18.1|private" "2bridge v1.0.0|" "3sha2 v0.11.2|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "two nodes of one package with the same features keep their own dependencies" succeeded
+check "so what only the host one brings in is covered by the package above it" said "covered, only beneath cookie@0.18.1: sha2@0.11.2 (FIPS-PRIMITIVE-HASH)"
+# And a repeated node, which cargo prints without its dependencies, has those
+# of the node it repeats.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1bridge v1.0.0|" "2sha2 v0.11.2|" "1cookie v0.18.1|private" "2bridge v1.0.0| (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "a repeated node's dependencies are those it repeats: sha2 is reached outside cookie" said "forbidden: sha2@0.11.2 (FIPS-PRIMITIVE-HASH), reached by work v0.1.0 -> bridge v1.0.0 -> sha2 v0.11.2"
+
 # A waived client's rule covers the pure-Rust primitives beneath it, never
 # another library: ring beneath russh or mongodb is ring's violation.
 tree_case
