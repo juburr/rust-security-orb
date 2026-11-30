@@ -287,7 +287,8 @@ fi
 
 FINDINGS=false
 OUTCOME=passed
-if [[ "$(jq '.violations' <<< "${RS_COUNTS}")" -gt 0 || ( "${RS_UNUSED_WAIVERS}" == deny && "${UNUSED}" != "[]" ) ]]; then
+if [[ "$(jq '.violations' <<< "${RS_COUNTS}")" -gt 0 || ( "${RS_UNUSED_WAIVERS}" == deny && "${UNUSED}" != "[]" )
+    || ( "${RS_UNRESOLVED_EVIDENCE}" == deny && "${EVIDENCE}" != "[]" ) ]]; then
     FINDINGS=true
     OUTCOME=findings
     if [[ "${REPORT_ONLY}" == true ]]; then
@@ -320,12 +321,16 @@ if [[ "${PRESET_VIOLATIONS}" != "[]" ]]; then
         echo "${LEVEL}: Each rule's fix is in the log above, and in ${DOCS}." >&2
     fi
 fi
-# What the graph can't show, which doesn't fail the step: the release proves
-# it elsewhere, and a waiver records where.
+# What the graph can't show: the release proves it elsewhere, and a waiver
+# records where. It fails the step only when unresolved_evidence is deny.
 if [[ "${EVIDENCE}" != "[]" ]]; then
+    EVIDENCE_LEVEL=WARN
+    if [[ "${RS_UNRESOLVED_EVIDENCE}" == deny ]]; then
+        EVIDENCE_LEVEL=${LEVEL}
+    fi
     # shellcheck disable=SC2016 # jq program, not shell
-    jq -r "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $all | [.[].rule] | unique_in_order(.)[] as $rule | [$all[] | select(.rule == $rule)]
-        | "WARN: \($rule) needs evidence from outside the graph (\([.[].found] | unique_in_order(.) | join(", "))): what to show is in the log above."' \
+    jq -r --arg level "${EVIDENCE_LEVEL}" "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $all | [.[].rule] | unique_in_order(.)[] as $rule | [$all[] | select(.rule == $rule)]
+        | "\($level): \($rule) needs evidence from outside the graph (\([.[].found] | unique_in_order(.) | join(", "))): what to show is in the log above."' \
         <<< "${EVIDENCE}" >&2
 fi
 if [[ "${UNUSED}" != "[]" && "${RS_UNUSED_WAIVERS}" != allow ]]; then
@@ -365,7 +370,13 @@ if [[ "${TOTAL}" -gt 0 ]]; then
         MESSAGE="${MESSAGE} In: $(jq -r '[.[] | select(.verdict == "failed") | .manifest] | join(", ")' <<< "${INDEX}")."
     fi
 elif [[ "${FINDINGS}" == true ]]; then
-    MESSAGE="preset_waivers has $(jq 'length' <<< "${UNUSED}") unused waivers, and unused_waivers is deny."
+    MESSAGE=""
+    if [[ "${RS_UNUSED_WAIVERS}" == deny && "${UNUSED}" != "[]" ]]; then
+        MESSAGE="preset_waivers has $(jq 'length' <<< "${UNUSED}") unused waivers, and unused_waivers is deny."
+    fi
+    if [[ "${RS_UNRESOLVED_EVIDENCE}" == deny && "${EVIDENCE}" != "[]" ]]; then
+        MESSAGE="${MESSAGE:+${MESSAGE} }Evidence from outside the graph is still needed for $(jq -r '[.[].rule] | unique | join(", ")' <<< "${EVIDENCE}"), and unresolved_evidence is deny: waive each rule with where its evidence is kept."
+    fi
 elif [[ "${EVIDENCE}" != "[]" ]]; then
     MESSAGE="${MESSAGE} Evidence from outside the graph is still needed for $(jq -r '[.[].rule] | unique | join(", ")' <<< "${EVIDENCE}")."
 fi

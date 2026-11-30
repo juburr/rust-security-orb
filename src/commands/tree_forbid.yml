@@ -116,8 +116,9 @@ parameters:
       provider built on OpenSSL). Each rule has an ID, such as FIPS-BACKEND-RING, and every
       violation is reported with why it matters and how to fix it; docs/presets.md lists them.
       Review rules flag crates whose use the graph can't judge, and fail until fixed or waived;
-      evidence rules never fail, and say what to show from outside the graph, such as which
-      module the build links. A preset checks dependency hygiene, not how the program uses
+      evidence rules say what to show from outside the graph, such as which
+      module the build links, and fail the step only with unresolved_evidence deny. A preset
+      checks dependency hygiene, not how the program uses
       what it links: passing is one piece of evidence for an assessment, not a FIPS 140
       validation. Check each delivered target with edges no-dev: target all, or dev-dependencies,
       makes the step warn that it can find code that doesn't ship. Empty, the default, checks
@@ -152,6 +153,15 @@ parameters:
       What to do about a waiver that accepted no violation in any graph the step checked, with
       the levels of cargo-deny's unused-ignored-advisory: allow doesn't check; warn, the default,
       reports each one; deny also fails the step.
+  unresolved_evidence:
+    type: enum
+    enum: ["warn", "deny"]
+    default: warn
+    description: >
+      What to do when a preset's evidence rule finds what the graph can't prove, such as which
+      AWS-LC module the build links, and no waiver records where that evidence is kept: warn,
+      the default, reports it and passes; deny fails the step, as a release gate should. Either
+      way the JSON report, JUnit and the run record's counts.evidence list it.
   only_if_reachable:
     type: string
     default: ""
@@ -238,6 +248,7 @@ steps:
         PARAM_RUN_RECORD: << parameters.run_record >>
         PARAM_TARGET: << parameters.target >>
         PARAM_UNUSED_WAIVERS: << parameters.unused_waivers >>
+        PARAM_UNRESOLVED_EVIDENCE: << parameters.unresolved_evidence >>
         PARAM_WORKSPACE: << parameters.workspace >>
         SCRIPT_CARGO_TREE_LIB: << include(scripts/lib/cargo_tree.sh) >>
         SCRIPT_RUST_SECURITY_LIB: << include(scripts/lib/rust_security.sh) >>

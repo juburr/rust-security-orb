@@ -39,7 +39,7 @@
           "tier": { "enum": ["standard", "strict"] },
           "effect": { "enum": ["forbid", "require"] },
           "disposition": {
-            "description": "What a finding does to the step: deny (the default) fails it as a violation; review fails it until a waiver records the decision, for a crate whose use the graph can't judge; evidence never fails it, and asks for proof the graph can't give, which a waiver records.",
+            "description": "What a finding does to the step: deny (the default) fails it as a violation; review fails it until a waiver records the decision, for a crate whose use the graph can't judge; evidence asks for proof the graph can't give, which a waiver records, and fails it only with tree_forbid's unresolved_evidence: deny.",
             "enum": ["deny", "review", "evidence"]
           },
           "packages": {

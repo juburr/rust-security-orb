@@ -7,7 +7,7 @@ A preset is a set of named rules that [`tree_forbid`](../README.md#rust-security
 
 Rule IDs name a family: `FIPS-BACKEND-*` forbid other cryptographic libraries and rustls providers, `FIPS-BUILD-*` require the module's FIPS build, `FIPS-EVIDENCE-*` ask for what the graph can't show, such as which module the build links, `FIPS-AUTH-*` flag clients that authenticate, sign or verify in pure Rust, and `FIPS-PROTOCOL-*` security protocols and formats in pure Rust, all in the standard tier; `FIPS-PRIMITIVE-*` forbid pure-Rust algorithms and random number sources, which are often not a security use, in the strict tier.
 
-Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. Review rules flag a crate whose use the graph can't judge, such as a database client that runs its pure-Rust password exchange only when a password is configured: they fail the step until it is fixed or a waiver records the decision. Evidence rules never fail the step: they say what to show from outside the graph, and a waiver records where that evidence is kept.
+Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. Review rules flag a crate whose use the graph can't judge, such as a database client that runs its pure-Rust password exchange only when a password is configured: they fail the step until it is fixed or a waiver records the decision. Evidence rules say what to show from outside the graph, and a waiver records where that evidence is kept. They warn, and fail the step only with `unresolved_evidence: deny`, which a release gate should set.
 
 A finding beneath a crate another rule flags is reported as covered by it, not as a violation of its own, only when that rule covers it: every rule covers its own findings, and a rule's covers list names the other rules it settles, such as a client's rule covering the pure-Rust primitives it brings in. So a waiver of one rule never accepts another rule's findings, such as ring beneath a waived SSH client. A rule's notes are shown with a violation when the client they name is above it in the graph.
 
@@ -41,12 +41,12 @@ What passing doesn't show:
 | [`FIPS-BACKEND-BORINGSSL`](#fips-backend-boringssl) | Forbids `boring`, `boring-sys`, `tokio-boring` or `hyper-boring`. |
 | [`FIPS-BACKEND-OPENSSL`](#fips-backend-openssl) | Forbids `openssl` or `openssl-sys`. |
 | [`FIPS-BACKEND-NATIVE-TLS`](#fips-backend-native-tls) | Forbids `native-tls`. |
-| [`FIPS-BACKEND-RUSTLS-PROVIDERS`](#fips-backend-rustls-providers) | Forbids `rustls-rustcrypto`, `rustls-graviola`, `rustls-symcrypt`, `rustls-cng-crypto`, `rustls-mbedcrypto-provider`, `boring-rustls-provider`, `botan-crypto-provider` or `rustls-pure`. |
+| [`FIPS-BACKEND-RUSTLS-PROVIDERS`](#fips-backend-rustls-providers) | Forbids `rustls-rustcrypto`, `rustls-graviola`, `rustls-symcrypt`, `rustls-cng-crypto`, `rustls-mbedcrypto-provider`, `rustls-mbedpki-provider`, `boring-rustls-provider`, `botan-crypto-provider`, `rustls-pure`, `rustls-scytale`, `rustls-wolfcrypt-provider` or `rustls-ccm`. |
 | [`FIPS-BACKEND-LIBSODIUM`](#fips-backend-libsodium) | Forbids `sodiumoxide`, `libsodium-sys`, `libsodium-sys-stable` or `dryoc`. |
-| [`FIPS-BACKEND-OTHER`](#fips-backend-other) | Forbids `orion`, `mbedtls`, `mbedtls-sys-auto`, `botan`, `botan-sys`, `wolfssl`, `wolfssl-sys`, `nettle`, `nettle-sys`, `oqs`, `oqs-sys`, `cryptoxide`, `libcrux`, `libcrux-*` or `rust-crypto`. |
+| [`FIPS-BACKEND-OTHER`](#fips-backend-other) | Forbids `orion`, `mbedtls`, `mbedtls-sys-auto`, `botan`, `botan-sys`, `wolfssl`, `wolfssl-sys`, `wolfssl-wolfcrypt`, `wolfcrypt`, `wolfcrypt-rs`, `wolfcrypt-sys`, `nettle`, `nettle-sys`, `oqs`, `oqs-sys`, `cryptoxide`, `libcrux`, `libcrux-*`, `scytale` or `rust-crypto`. |
 | [`FIPS-BUILD-AWS-LC-RS`](#fips-build-aws-lc-rs) | Requires feature `fips` of `aws-lc-rs`, wherever that crate is in the graph. |
 | [`FIPS-BUILD-RUSTLS`](#fips-build-rustls) | Requires feature `fips` of `rustls`, wherever that crate is in the graph. |
-| [`FIPS-EVIDENCE-AWS-LC-MODULE`](#fips-evidence-aws-lc-module) | Asks for evidence whenever `aws-lc-fips-sys` is in the graph; never fails the step. |
+| [`FIPS-EVIDENCE-AWS-LC-MODULE`](#fips-evidence-aws-lc-module) | Asks for evidence whenever `aws-lc-fips-sys` is in the graph; fails the step only with `unresolved_evidence: deny`. |
 | [`FIPS-BUILD-OPENSSL-VENDORED`](#fips-build-openssl-vendored) | Forbids `openssl-src`. |
 | [`FIPS-AUTH-POSTGRES-SCRAM`](#fips-auth-postgres-scram) | Flags `postgres-protocol` or `sqlx-postgres` for review. |
 | [`FIPS-AUTH-MYSQL`](#fips-auth-mysql) | Flags `mysql_common` or `sqlx-mysql` for review. |
@@ -100,11 +100,11 @@ What passing doesn't show:
 | [`FIPS-BACKEND-RING`](#fips-backend-ring) | Forbids `ring`. |
 | [`FIPS-BACKEND-BORINGSSL`](#fips-backend-boringssl) | Forbids `boring`, `boring-sys`, `tokio-boring` or `hyper-boring`. |
 | [`FIPS-BACKEND-AWS-LC`](#fips-backend-aws-lc) | Forbids `aws-lc-rs`, `aws-lc-sys` or `aws-lc-fips-sys`. |
-| [`FIPS-BACKEND-RUSTLS-PROVIDERS`](#fips-backend-rustls-providers) | Forbids `rustls-rustcrypto`, `rustls-graviola`, `rustls-symcrypt`, `rustls-cng-crypto`, `rustls-mbedcrypto-provider`, `boring-rustls-provider`, `botan-crypto-provider` or `rustls-pure`. |
+| [`FIPS-BACKEND-RUSTLS-PROVIDERS`](#fips-backend-rustls-providers) | Forbids `rustls-rustcrypto`, `rustls-graviola`, `rustls-symcrypt`, `rustls-cng-crypto`, `rustls-mbedcrypto-provider`, `rustls-mbedpki-provider`, `boring-rustls-provider`, `botan-crypto-provider`, `rustls-pure`, `rustls-scytale`, `rustls-wolfcrypt-provider` or `rustls-ccm`. |
 | [`FIPS-BACKEND-LIBSODIUM`](#fips-backend-libsodium) | Forbids `sodiumoxide`, `libsodium-sys`, `libsodium-sys-stable` or `dryoc`. |
-| [`FIPS-BACKEND-OTHER`](#fips-backend-other) | Forbids `orion`, `mbedtls`, `mbedtls-sys-auto`, `botan`, `botan-sys`, `wolfssl`, `wolfssl-sys`, `nettle`, `nettle-sys`, `oqs`, `oqs-sys`, `cryptoxide`, `libcrux`, `libcrux-*` or `rust-crypto`. |
+| [`FIPS-BACKEND-OTHER`](#fips-backend-other) | Forbids `orion`, `mbedtls`, `mbedtls-sys-auto`, `botan`, `botan-sys`, `wolfssl`, `wolfssl-sys`, `wolfssl-wolfcrypt`, `wolfcrypt`, `wolfcrypt-rs`, `wolfcrypt-sys`, `nettle`, `nettle-sys`, `oqs`, `oqs-sys`, `cryptoxide`, `libcrux`, `libcrux-*`, `scytale` or `rust-crypto`. |
 | [`FIPS-BUILD-OPENSSL-VENDORED`](#fips-build-openssl-vendored) | Forbids `openssl-src`. |
-| [`FIPS-EVIDENCE-OPENSSL-PROVIDER`](#fips-evidence-openssl-provider) | Asks for evidence whenever `openssl-sys` is in the graph; never fails the step. |
+| [`FIPS-EVIDENCE-OPENSSL-PROVIDER`](#fips-evidence-openssl-provider) | Asks for evidence whenever `openssl-sys` is in the graph; fails the step only with `unresolved_evidence: deny`. |
 | [`FIPS-BUILD-RUSTLS-OPENSSL-PROVIDER`](#fips-build-rustls-openssl-provider) | Requires `rustls-openssl` whenever `rustls` is in the graph. |
 | [`FIPS-AUTH-POSTGRES-SCRAM`](#fips-auth-postgres-scram) | Flags `postgres-protocol` or `sqlx-postgres` for review. |
 | [`FIPS-AUTH-MYSQL`](#fips-auth-mysql) | Flags `mysql_common` or `sqlx-mysql` for review. |
@@ -291,9 +291,9 @@ Checked 2026-11-30 against `aws-lc-rs@1.19.0`, `aws-lc-sys@0.47.0`, `aws-lc-fips
 
 **Other rustls crypto providers**: standard tier, in [`fips-aws-lc`](#fips-aws-lc) and [`fips-openssl`](#fips-openssl).
 
-Forbids `rustls-rustcrypto`, `rustls-graviola`, `rustls-symcrypt`, `rustls-cng-crypto`, `rustls-mbedcrypto-provider`, `boring-rustls-provider`, `botan-crypto-provider` or `rustls-pure`.
+Forbids `rustls-rustcrypto`, `rustls-graviola`, `rustls-symcrypt`, `rustls-cng-crypto`, `rustls-mbedcrypto-provider`, `rustls-mbedpki-provider`, `boring-rustls-provider`, `botan-crypto-provider`, `rustls-pure`, `rustls-scytale`, `rustls-wolfcrypt-provider` or `rustls-ccm`.
 
-**Why:** A rustls crypto provider other than the selected module's: rustls does its cryptography with whichever provider the program installs.
+**Why:** A rustls crypto provider, or an extension of one, other than the selected module's: rustls does its cryptography with whichever provider the program installs, and an extension such as rustls-ccm (AES-CCM cipher suites from RustCrypto) or rustls-mbedpki-provider (certificate verification with Mbed TLS) adds cryptography outside the module to it. The rule matches by package name, so a provider taken from git, such as rustls-wolfcrypt-provider, counts too.
 
 **Fix, with `fips-aws-lc`:** Use rustls's own aws-lc-rs provider with its fips feature, and check ClientConfig::fips() and ServerConfig::fips() at startup.
 
@@ -301,9 +301,9 @@ Forbids `rustls-rustcrypto`, `rustls-graviola`, `rustls-symcrypt`, `rustls-cng-c
 
 Covers `FIPS-PRIMITIVE-*` findings that only its own findings bring in.
 
-References: <https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html>
+References: <https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html>, <https://github.com/rustls/rustls/blob/e3da06188ffb6fdb7eb19304da9e28b20f844c3f/PROVIDERS.md>
 
-Checked 2026-11-30 against `rustls-rustcrypto@0.1.0-pre.0`, `rustls-graviola@0.4.0`, `rustls-symcrypt@0.2.3`, `rustls-cng-crypto@0.1.2`, `rustls-mbedcrypto-provider@0.1.2`, `boring-rustls-provider@5.0.1`, `botan-crypto-provider@1.1.0` and `rustls-pure@0.15.5`.
+Checked 2026-11-30 against `rustls-rustcrypto@0.1.0-pre.0`, `rustls-graviola@0.4.0`, `rustls-symcrypt@0.2.3`, `rustls-cng-crypto@0.1.2`, `rustls-mbedcrypto-provider@0.1.2`, `rustls-mbedpki-provider@0.2.1`, `boring-rustls-provider@5.0.1`, `botan-crypto-provider@1.1.0`, `rustls-pure@0.15.5`, `rustls-scytale@0.11.0-dev.3`, `rustls-wolfcrypt-provider@0.1.0` and `rustls-ccm@0.2.1`.
 
 ### FIPS-BACKEND-LIBSODIUM
 
@@ -325,9 +325,9 @@ Checked 2026-11-30 against `sodiumoxide@0.2.7`, `libsodium-sys@0.2.7`, `libsodiu
 
 **Other cryptographic libraries**: standard tier, in [`fips-aws-lc`](#fips-aws-lc) and [`fips-openssl`](#fips-openssl).
 
-Forbids `orion`, `mbedtls`, `mbedtls-sys-auto`, `botan`, `botan-sys`, `wolfssl`, `wolfssl-sys`, `nettle`, `nettle-sys`, `oqs`, `oqs-sys`, `cryptoxide`, `libcrux`, `libcrux-*` or `rust-crypto`.
+Forbids `orion`, `mbedtls`, `mbedtls-sys-auto`, `botan`, `botan-sys`, `wolfssl`, `wolfssl-sys`, `wolfssl-wolfcrypt`, `wolfcrypt`, `wolfcrypt-rs`, `wolfcrypt-sys`, `nettle`, `nettle-sys`, `oqs`, `oqs-sys`, `cryptoxide`, `libcrux`, `libcrux-*`, `scytale` or `rust-crypto`.
 
-**Why:** A cryptographic library other than the selected module: orion, Mbed TLS, Botan, wolfSSL, Nettle, liboqs, cryptoxide, libcrux, or the unmaintained rust-crypto. None is the module this preset selects, and orion, Mbed TLS, liboqs, cryptoxide, libcrux and rust-crypto have no FIPS 140 validation at all.
+**Why:** A cryptographic library other than the selected module: orion, Mbed TLS, Botan, wolfSSL and its wolfCrypt bindings, Nettle, liboqs, cryptoxide, libcrux, scytale, or the unmaintained rust-crypto. None is the module this preset selects, and orion, Mbed TLS, liboqs, cryptoxide, libcrux, scytale and rust-crypto have no FIPS 140 validation at all.
 
 **Fix:** Use the equivalent operations of the selected module.
 
@@ -339,7 +339,7 @@ Covers `FIPS-PRIMITIVE-*` findings that only its own findings bring in.
 
 References: <https://mbed-tls.readthedocs.io/en/latest/kb/generic/is-mbedtls-fips-certified/>, <https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs>
 
-Checked 2026-11-30 against `orion@0.18.1`, `mbedtls@0.13.6`, `mbedtls-sys-auto@2.28.15`, `botan@0.14.1`, `botan-sys@1.20261104.0`, `wolfssl@8.2.0`, `wolfssl-sys@5.3.0`, `nettle@7.5.0`, `nettle-sys@3.0.0`, `oqs@0.11.0`, `oqs-sys@0.11.0+liboqs-0.13.0`, `cryptoxide@0.6.8`, `libcrux@0.0.7`, `libcrux-ml-kem@0.0.12` and `rust-crypto@0.2.36`.
+Checked 2026-11-30 against `orion@0.18.1`, `mbedtls@0.13.6`, `mbedtls-sys-auto@2.28.15`, `botan@0.14.1`, `botan-sys@1.20261104.0`, `wolfssl@8.2.0`, `wolfssl-sys@5.3.0`, `nettle@7.5.0`, `nettle-sys@3.0.0`, `oqs@0.11.0`, `oqs-sys@0.11.0+liboqs-0.13.0`, `cryptoxide@0.6.8`, `libcrux@0.0.7`, `libcrux-ml-kem@0.0.12`, `rust-crypto@0.2.36`, `wolfssl-wolfcrypt@3.0.0`, `wolfcrypt@0.3.0`, `wolfcrypt-rs@0.3.0`, `wolfcrypt-sys@0.3.0` and `scytale@0.11.0`.
 
 ### FIPS-BUILD-AWS-LC-RS
 
@@ -385,7 +385,7 @@ Checked 2026-11-30 against `rustls@0.23.46`, `rustls@0.23.43`, `redis@1.8.3` and
 
 **Which AWS-LC module the build links**: standard tier, evidence, in [`fips-aws-lc`](#fips-aws-lc).
 
-Asks for evidence whenever `aws-lc-fips-sys` is in the graph; never fails the step.
+Asks for evidence whenever `aws-lc-fips-sys` is in the graph; fails the step only with `unresolved_evidence: deny`.
 
 **Why:** The graph shows that aws-lc-fips-sys builds or links an AWS-LC FIPS module, not which one. It builds its bundled source (AWS-LC FIPS 4.2.0 in aws-lc-fips-sys 0.14.4, 3.6.0 in 0.13.17) unless it is pointed at a separately built module, and without AWS_LC_FIPS_SYS_USE_SYSTEM=1 it looks for one and falls back to the bundled source quietly. A certificate covers one module version built as its security policy says, such as AWS-LC FIPS 4.0.0 (certificate #5596, the static module) or AWS-LC-FIPS 2.0 (#4816 static, #5429 dynamic).
 
@@ -421,7 +421,7 @@ Checked 2026-11-30 against `openssl-src@300.6.1+3.6.3`, `openssl-src@400.0.2+4.0
 
 **Whether OpenSSL runs a validated FIPS provider**: standard tier, evidence, in [`fips-openssl`](#fips-openssl).
 
-Asks for evidence whenever `openssl-sys` is in the graph; never fails the step.
+Asks for evidence whenever `openssl-sys` is in the graph; fails the step only with `unresolved_evidence: deny`.
 
 **Why:** The graph shows that the build links OpenSSL, not that OpenSSL runs a validated FIPS provider: the provider is a separate module the system installs and configures, and which OpenSSL the binary loads, and how, is decided when it is built and run.
 

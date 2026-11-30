@@ -2683,7 +2683,7 @@ tree_graph() {
 
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-forbid PARAM_FORBIDDEN_PACKAGES= PARAM_FORBIDDEN_FEATURES=
     PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM= PARAM_PRESET= PARAM_PRESET_TIER=standard PARAM_PRESET_WAIVERS=
-    PARAM_UNUSED_WAIVERS=warn)
+    PARAM_UNUSED_WAIVERS=warn PARAM_UNRESOLVED_EVIDENCE=warn)
 
 begin "tree_forbid"
 tree_case
@@ -3113,6 +3113,26 @@ tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1serde v1.0.200|std
 tree_answer '*' graph.txt
 run tree_forbid.sh PARAM_PRESET=test-c
 check "an evidence rule with nothing to find doesn't apply" json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-C-EVIDENCE") | .status' not-applicable
+# unresolved_evidence deny, for a release gate: evidence no waiver records
+# fails the step.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1module-sys v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_UNRESOLVED_EVIDENCE=deny PARAM_RUN_RECORD=true PARAM_JUNIT=true
+check "unresolved_evidence deny fails the step on evidence no waiver records" failed
+check "with an error for the rule" said "ERROR: T-C-EVIDENCE needs evidence from outside the graph (module-sys@1.0.0): what to show is in the log above."
+check "saying why it failed" \
+    said "ERROR: Evidence from outside the graph is still needed for T-C-EVIDENCE, and unresolved_evidence is deny: waive each rule with where its evidence is kept."
+check "the rule still asks for evidence" json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-C-EVIDENCE") | .status' evidence-required
+check "JUnit fails its case" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-c" name="T-C-EVIDENCE"><failure message="evidence required: The graph does not show which module module-sys links. Found: module-sys@1.0.0. Show: That the binary links the certified module.">'
+check "the run record says findings" json_is "${CASE}/out/tree-forbid.run-record.json" '"\(.outcome) \(.counts.evidence) \(.counts.violations)"' "findings 1 0"
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_UNRESOLVED_EVIDENCE=deny PARAM_REPORT_ONLY=true PARAM_RUN_RECORD=true
+check "with report_only it passes" succeeded
+check "warning" said "WARN: T-C-EVIDENCE needs evidence from outside the graph (module-sys@1.0.0)"
+check "and the run record says findings-reported" json_is "${CASE}/out/tree-forbid.run-record.json" .outcome findings-reported
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_UNRESOLVED_EVIDENCE=deny "PARAM_PRESET_WAIVERS=T-C-EVIDENCE: the release's build log, kept with it"
+check "a waiver that records where the evidence is passes it" succeeded
 
 begin "tree_forbid: versions and pre-releases"
 # T-C-RC forbids rcpkg >=1.0.0-rc.2, <1.0.0, and T-C-OLD oldpkg <1.0.
@@ -3164,6 +3184,7 @@ refuses() {
 refuses "preset must be one of test-a, test-b, test-c, or empty, not 'nope'." PARAM_PRESET=nope
 refuses "preset_tier must be standard or strict, not 'paranoid'." PARAM_PRESET_TIER=paranoid
 refuses "unused_waivers must be allow, warn or deny, not 'off'." PARAM_UNUSED_WAIVERS=off
+refuses "unresolved_evidence must be warn or deny, not 'allow'." PARAM_UNRESOLVED_EVIDENCE=allow
 refuses "preset_tier is strict, but preset is empty." PARAM_PRESET= PARAM_PRESET_TIER=strict
 refuses "preset_waivers is set, but preset is empty." PARAM_PRESET= "PARAM_PRESET_WAIVERS=T-FORBID-ACME: x"
 refuses "forbidden_packages, forbidden_features and preset are all empty" PARAM_PRESET=
@@ -3262,6 +3283,37 @@ tree_answer '*' graph.txt
 run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
 check "while beneath the context with it, it is covered, wherever that context repeats" succeeded
 check "listing it" said "covered, only beneath cookie@0.18.1: sha2@0.11.2 (FIPS-PRIMITIVE-HASH)"
+
+# A correct AWS-LC FIPS graph with a provider extension beside it: rustls-ccm
+# adds AES-CCM cipher suites from RustCrypto, and a provider taken from git
+# counts by its name.
+for extra in "rustls-ccm" "rustls-wolfcrypt-provider"; do
+    tree_case
+    lines=("0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std" "2aws-lc-rs v1.19.0|aws-lc-sys,fips,prebuilt-nasm"
+        "3aws-lc-fips-sys v0.14.4|default,fips")
+    if [[ "${extra}" == rustls-ccm ]]; then
+        lines+=("1rustls-ccm v0.2.1|" "2aes v0.9.4|" "2ccm v0.6.0|" "2rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std (*)")
+    else
+        lines+=("1rustls-wolfcrypt-provider v0.1.0 (https://github.com/wolfSSL/rustls-wolfcrypt-provider#0123abcd)|"
+            "2wolfssl-wolfcrypt v3.0.0 (https://github.com/wolfSSL/wolfssl#89abcdef)|aead" "2rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std (*)")
+    fi
+    tree_output graph.txt "${lines[@]}"
+    tree_answer '*' graph.txt
+    for tier in standard strict; do
+        run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_TIER=${tier}" \
+            "PARAM_PRESET_WAIVERS=FIPS-EVIDENCE-AWS-LC-MODULE: the build log shows the certified module" PARAM_UNRESOLVED_EVIDENCE=deny
+        check "fips-aws-lc at the ${tier} tier fails a correct FIPS graph with ${extra} beside it" failed
+        if [[ "${extra}" == rustls-ccm ]]; then
+            check "naming the provider extension" said "forbidden: rustls-ccm@0.2.1 (FIPS-BACKEND-RUSTLS-PROVIDERS)"
+            if [[ "${tier}" == strict ]]; then
+                check "with its RustCrypto ciphers covered by it" said "covered, only beneath rustls-ccm@0.2.1: aes@0.9.4 (FIPS-PRIMITIVE-SYMMETRIC), ccm@0.6.0 (FIPS-PRIMITIVE-SYMMETRIC)"
+            fi
+        else
+            check "naming the provider from git" said "forbidden: git:rustls-wolfcrypt-provider@0.1.0 (FIPS-BACKEND-RUSTLS-PROVIDERS)"
+            check "and the wolfCrypt library beneath it, which no rule above it covers" said "forbidden: git:wolfssl-wolfcrypt@3.0.0 (FIPS-BACKEND-OTHER)"
+        fi
+    done
+done
 
 # A waived client's rule covers the pure-Rust primitives beneath it, never
 # another library: ring beneath russh or mongodb is ring's violation.
@@ -3441,7 +3493,7 @@ json_size() { jq -c "$2" "$1" | wc -c; }
 LONG=$(printf -- '-%079d' 0)
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-forbid PARAM_FORBIDDEN_PACKAGES= PARAM_FORBIDDEN_FEATURES=
     PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM= PARAM_PRESET= PARAM_PRESET_TIER=standard PARAM_PRESET_WAIVERS=
-    PARAM_UNUSED_WAIVERS=warn)
+    PARAM_UNUSED_WAIVERS=warn PARAM_UNRESOLVED_EVIDENCE=warn)
 tree_case
 big_graph graph.txt "work v0.1.0 (${CASE}/work)"$'\tdefault' 2000 "${LONG}" 4
 tree_answer '*' graph.txt
@@ -3501,7 +3553,7 @@ check "and the run record says passed" json_is "${CASE}/out/tree-expect.run-reco
 # with long paths, make a list of inputs over the limit.
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-forbid PARAM_FORBIDDEN_PACKAGES= PARAM_FORBIDDEN_FEATURES=
     PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM= PARAM_PRESET= PARAM_PRESET_TIER=standard PARAM_PRESET_WAIVERS=
-    PARAM_UNUSED_WAIVERS=warn)
+    PARAM_UNUSED_WAIVERS=warn PARAM_UNRESOLVED_EVIDENCE=warn)
 tree_case
 MEMBERS=""
 for ((i = 1; i <= 600; i++)); do

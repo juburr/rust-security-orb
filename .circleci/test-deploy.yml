@@ -711,12 +711,21 @@ jobs:
             expect_failure "review: postgres-protocol@" tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc \
               features="fips postgres" edges=no-dev
             grep -qF "ERROR: FIPS-AUTH-POSTGRES-SCRAM (review): " /tmp/run.log
-            # Evidence never fails the step, and target all with dev-dependencies warns that it checks
+            # Evidence warns by default, and target all with dev-dependencies warns that it checks
             # code that doesn't ship.
             bash tests/run_command.sh tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc features=fips > /tmp/run.log 2>&1
             cat /tmp/run.log
             grep -qF "WARN: FIPS-EVIDENCE-AWS-LC-MODULE needs evidence from outside the graph (aws-lc-fips-sys@0.14" /tmp/run.log
             grep -qF "WARN: The preset checks every target (target: all), dev-dependencies included" /tmp/run.log
+            # With unresolved_evidence deny, as a release gate runs it, the correct FIPS graph fails until
+            # a waiver records where the evidence is kept.
+            expect_failure "ERROR: FIPS-EVIDENCE-AWS-LC-MODULE needs evidence from outside the graph (aws-lc-fips-sys@0.14" \
+              tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc features=fips edges=no-dev \
+              target=x86_64-unknown-linux-gnu unresolved_evidence=deny run_record=true output_dir=/tmp/evidence
+            jq -e '.outcome == "findings" and .counts.evidence == 1 and .counts.violations == 0' /tmp/evidence/tree-forbid.run-record.json
+            bash tests/run_command.sh tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc features=fips edges=no-dev \
+              target=x86_64-unknown-linux-gnu unresolved_evidence=deny \
+              preset_waivers="FIPS-EVIDENCE-AWS-LC-MODULE: a test fixture, which ships nothing"
             # smallvec gone without the default feature, with if_absent fail.
             expect_failure "smallvec is not in the graph" tree_expect working_dir=tests/fixtures/app no_default_features=true \
               invert=smallvec depth=1 expected="smallvec@1.6.0 path:rso-fixture@0.1.0"

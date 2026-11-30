@@ -691,6 +691,20 @@ jobs:
           edges: no-dev
           store_artifacts: false
           output_dir: ${{ runner.temp }}/failing/preset-non-fips
+      - name: Check fips-aws-lc with unresolved_evidence deny and no evidence waiver, which must fail
+        id: preset-evidence-deny
+        continue-on-error: true
+        uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-aws-lc
+          features: fips
+          edges: no-dev
+          target: x86_64-unknown-linux-gnu
+          unresolved_evidence: deny
+          run_record: true
+          store_artifacts: false
+          output_dir: ${{ runner.temp }}/failing/preset-evidence-deny
       - name: Check fips-aws-lc against tokio-postgres without a waiver, which needs review and must fail
         id: preset-postgres-review
         continue-on-error: true
@@ -761,15 +775,17 @@ jobs:
           OUTCOMES: >-
             ${{ steps.forbid-all.outcome }} ${{ steps.expect-absent.outcome }} ${{ steps.forbid-stale.outcome }}
             ${{ steps.preset-ring.outcome }} ${{ steps.preset-non-fips.outcome }} ${{ steps.preset-vendored.outcome }}
-            ${{ steps.preset-postgres-review.outcome }}
+            ${{ steps.preset-postgres-review.outcome }} ${{ steps.preset-evidence-deny.outcome }}
           FAILING: ${{ runner.temp }}/failing
         run: |
-          [[ "${OUTCOMES}" == "failure failure failure failure failure failure failure" ]]
+          [[ "${OUTCOMES}" == "failure failure failure failure failure failure failure failure" ]]
           jq -e '[.violations[].rule] | index("FIPS-BACKEND-RING")' "${FAILING}/preset-ring/tree-forbid.json"
           jq -e '[.violations[] | select(.kind == "missing-feature") | .rule] | index("FIPS-BUILD-AWS-LC-RS")' "${FAILING}/preset-non-fips/tree-forbid.json"
           jq -e '[.violations[].rule] == ["FIPS-BUILD-OPENSSL-VENDORED"] and (.violations[0].remedy | length > 0)' "${FAILING}/preset-vendored/tree-forbid.json"
           jq -e '[.violations[] | "\(.rule) \(.disposition) \(.package | split("@")[0])"] == ["FIPS-AUTH-POSTGRES-SCRAM review postgres-protocol"]' \
             "${FAILING}/preset-postgres-review/tree-forbid.json"
+          jq -e '.outcome == "findings" and .counts.evidence == 1 and .counts.violations == 0' "${FAILING}/preset-evidence-deny/tree-forbid.run-record.json"
+          jq -e '[.evidence[].rule] == ["FIPS-EVIDENCE-AWS-LC-MODULE"]' "${FAILING}/preset-evidence-deny/tree-forbid.json"
           jq -e '.verdict == "failed"' "${FAILING}/forbid-all/tree-forbid.json"
           jq -e '.outcome == "error" and .exit_code == 101' "${FAILING}/stale/tree-forbid.run-record.json"
       - if: always()

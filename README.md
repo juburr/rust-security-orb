@@ -449,11 +449,12 @@ A FIPS 140 build gets its cryptography from one validated module, and a Rust gra
     target: x86_64-unknown-linux-gnu
     edges: no-dev
     preset: fips-aws-lc
+    unresolved_evidence: deny
     junit: true
     run_record: true
 ```
 
-With `target: all` (the default) or dev-dependencies in the graph, the step warns that it can find code that doesn't ship: useful for discovery, but a release's evidence comes from one run per delivered target.
+With `target: all` (the default) or dev-dependencies in the graph, the step warns that it can find code that doesn't ship: useful for discovery, but a release's evidence comes from one run per delivered target. A release gate also sets `unresolved_evidence: deny`, so the step fails until a waiver records where the evidence the graph can't give is kept (see below).
 
 Pick the preset for your module:
 
@@ -476,7 +477,7 @@ ERROR: FIPS-BACKEND-RING: ring implements its own cryptography and has no FIPS 1
 
 Most clients reach the FIPS build through Cargo's feature unification: enable the `fips` features of `rustls` and `aws-lc-rs` where the build chooses its cryptography, in the binary or in a shared crate every binary depends on, and every crate that uses them gets the FIPS build.
 
-Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. A review rule flags a crate whose use the graph can't judge, such as a database client that runs its pure-Rust password exchange only when it is given a password: it fails the step (`review:` in the log) until it is fixed, or a waiver records the decision. An evidence rule never fails the step: it lists what the graph can't show (`evidence:`, with what to show), warns, and a waiver records where that evidence is kept.
+Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. A review rule flags a crate whose use the graph can't judge, such as a database client that runs its pure-Rust password exchange only when it is given a password: it fails the step (`review:` in the log) until it is fixed, or a waiver records the decision. An evidence rule lists what the graph can't show (`evidence:`, with what to show) and warns; a waiver records where that evidence is kept. With `unresolved_evidence: deny`, which a release gate should set, evidence no waiver records fails the step, and the run record says `findings`; with `warn`, the default, the step passes and the run record's `counts.evidence` says how much is still to show.
 
 A crate that only another flagged crate brings in is reported as covered by it, not as a violation of its own, when that crate's rule covers it: every rule covers its own findings, a client's or library's rule covers the pure-Rust primitives beneath it, and `FIPS-BACKEND-NATIVE-TLS` covers the OpenSSL it brings in. So `russh` is one violation, not twenty, and removing or waiving it settles the primitives beneath it, but never another rule's library: `ring` beneath a waived `russh` or `mongodb` is still `ring`'s violation.
 
@@ -676,6 +677,7 @@ Fails when the dependency graph `cargo tree` resolves for a selection holds a fo
 | `preset` | *(empty)* | A set of named rules the orb maintains to check as well: `fips-aws-lc` or `fips-openssl`. See [docs/presets.md](docs/presets.md). |
 | `preset_tier` | `standard` | `standard`, or `strict`, which adds the preset's strict rules. |
 | `preset_waivers` | *(empty)* | Violations of the preset's rules to accept, decisions its review rules need, or where the evidence its evidence rules ask for is kept, a line each: `RULE-ID: reason`, or `RULE-ID via PACKAGE[, PACKAGE...]: reason` to accept a package only where every direct dependent is one `via` names and it isn't a root of the graph. Lines starting with `#` are comments; nothing is expanded. |
+| `unresolved_evidence` | `warn` | Evidence a preset's evidence rule asks for that no waiver records: `warn` reports it and passes, `deny` fails the step, as a release gate should. |
 | `unused_waivers` | `warn` | A waiver that accepted nothing: `allow`, `warn` or `deny` (fails the step). With `warn` or `deny`, JUnit has a `<report_name>-waivers` suite with a skipped or failed case for each. |
 | `only_if_reachable`, `only_if_reachable_from` | *(empty)* | Run the check only when the package `only_if_reachable` names is in the graph of `only_if_reachable_from` (or of the selection), with the same features, target and edges. Otherwise the check is skipped, and the JSON report, JUnit and run record (`outcome: skipped`) say so. |
 | `package`, `workspace` | *(empty)*, `false` | The graph's root: a package (`cargo tree -p`, as `name` or `name@version`), every workspace member together (`--workspace`), or the manifest's package. |
@@ -685,7 +687,7 @@ Fails when the dependency graph `cargo tree` resolves for a selection holds a fo
 | `locked`, `offline`, `frozen` | `true`, `false`, `false` | As for `deny`, but `locked` defaults to `true`. |
 | `exception` | *(empty)* | The exceptions or boundaries the check guards, such as `RUSTSEC-2023-0071` or `boundary:server`, carried into the JSON report and the run record. |
 | `working_dir`, `manifest_path`, `manifest_paths` | | As for `deny`. With `manifest_paths`, each manifest gets its own reports and an index lists them. |
-| `output_dir`, `report_name`, `junit`, `report_only`, `run_record`, `store_artifacts` | | See [Reports and Evidence](#-reports-and-evidence). `report_name` defaults to `tree-forbid`. JUnit has a test case per pattern and per preset rule; a waived rule, one that doesn't apply, or one that only asks for evidence is skipped with the reason. |
+| `output_dir`, `report_name`, `junit`, `report_only`, `run_record`, `store_artifacts` | | See [Reports and Evidence](#-reports-and-evidence). `report_name` defaults to `tree-forbid`. JUnit has a test case per pattern and per preset rule; a waived rule, one that doesn't apply, or one that only asks for evidence is skipped with the reason (evidence fails instead with `unresolved_evidence: deny`). |
 
 ### `rust-security/tree_expect`
 

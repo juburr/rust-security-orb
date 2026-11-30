@@ -17,7 +17,7 @@
       "enum": ["audit", "audit_bin", "deny", "licenses", "verify_auditable", "sbom", "vet", "tree_forbid", "tree_expect"]
     },
     "outcome": {
-      "description": "passed: no findings. findings: findings failed the step (for tree_forbid, a preset waiver that accepted nothing counts when unused_waivers is deny). findings-reported: findings, passed because report_only is true. skipped: the check's precondition (tree_forbid's only_if_reachable) didn't hold, so nothing was checked, and the step passed. error: the tool did not complete, so there is no verdict, and the step failed.",
+      "description": "passed: nothing failed the step. For tree_forbid, that can still leave evidence from outside the graph to show (counts.evidence), unless unresolved_evidence is deny; a release gate should set it, or fail on counts.evidence above 0. findings: findings failed the step (for tree_forbid, a preset waiver that accepted nothing counts when unused_waivers is deny, and evidence no waiver records when unresolved_evidence is deny). findings-reported: findings, passed because report_only is true. skipped: the check's precondition (tree_forbid's only_if_reachable) didn't hold, so nothing was checked, and the step passed. error: the tool did not complete, so there is no verdict, and the step failed.",
       "enum": ["passed", "findings", "findings-reported", "skipped", "error"]
     },
     "exit_code": {

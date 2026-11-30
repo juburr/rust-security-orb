@@ -117,7 +117,7 @@ while IFS= read -r preset; do
         expected=$(jq --arg p "${preset}" --arg t "${tier}" '[.rules[] | select((.presets | index($p)) and ($t == "strict" or .tier == "standard"))] | length' "${CATALOG}")
         # shellcheck disable=SC2016 # expanded by the inner shell
         if loaded=$(PARAM_FORBIDDEN_PACKAGES="" PARAM_FORBIDDEN_FEATURES="" PARAM_PRESET="${preset}" PARAM_PRESET_TIER="${tier}" \
-            PARAM_PRESET_WAIVERS="" PARAM_UNUSED_WAIVERS=warn bash -c 'set -euo pipefail
+            PARAM_PRESET_WAIVERS="" PARAM_UNUSED_WAIVERS=warn PARAM_UNRESOLVED_EVIDENCE=warn bash -c 'set -euo pipefail
                 eval "${SCRIPT_RUST_SECURITY_LIB}"; eval "${SCRIPT_CARGO_TREE_LIB}"; eval "${SCRIPT_TREE_RULES_LIB}"
                 rs_rules_params
                 jq -r "[.[] | select(.source == \"preset\" and .reason != null and .remedy != null)] | length" <<< "${RS_RULES}"' 2>&1) \

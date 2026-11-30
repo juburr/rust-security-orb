@@ -14,7 +14,7 @@
         "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features."
       ],
       "revision": 1,
-      "rules_sha256": "868bc27a4908a72adfe672ab29f41ef1c213f5171aa634202ce5bd6752f29424"
+      "rules_sha256": "e0051696761107535ba8d25c764580f86b3c5e3241cb8594dd80f06ab843da5d"
     },
     "fips-openssl": {
       "title": "FIPS 140 dependency hygiene, OpenSSL",
@@ -27,7 +27,7 @@
         "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features."
       ],
       "revision": 1,
-      "rules_sha256": "d01ee5605c1e285b84143da7c907dbc80c0be82cbfbf2dd67849b7c97b92d1c4"
+      "rules_sha256": "52a5bc6e28a1ed56c24627a2d719027d6c80afb314cf8ddc2166e755573033aa"
     }
   },
   "rules": [
@@ -675,20 +675,25 @@
         "rustls-symcrypt",
         "rustls-cng-crypto",
         "rustls-mbedcrypto-provider",
+        "rustls-mbedpki-provider",
         "boring-rustls-provider",
         "botan-crypto-provider",
-        "rustls-pure"
+        "rustls-pure",
+        "rustls-scytale",
+        "rustls-wolfcrypt-provider",
+        "rustls-ccm"
       ],
       "covers": [
         "FIPS-PRIMITIVE-*"
       ],
-      "reason": "A rustls crypto provider other than the selected module's: rustls does its cryptography with whichever provider the program installs.",
+      "reason": "A rustls crypto provider, or an extension of one, other than the selected module's: rustls does its cryptography with whichever provider the program installs, and an extension such as rustls-ccm (AES-CCM cipher suites from RustCrypto) or rustls-mbedpki-provider (certificate verification with Mbed TLS) adds cryptography outside the module to it. The rule matches by package name, so a provider taken from git, such as rustls-wolfcrypt-provider, counts too.",
       "remedy": {
         "fips-aws-lc": "Use rustls's own aws-lc-rs provider with its fips feature, and check ClientConfig::fips() and ServerConfig::fips() at startup.",
         "fips-openssl": "Use rustls-openssl as the provider, and check ClientConfig::fips() and ServerConfig::fips() at startup."
       },
       "references": [
-        "https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html"
+        "https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html",
+        "https://github.com/rustls/rustls/blob/e3da06188ffb6fdb7eb19304da9e28b20f844c3f/PROVIDERS.md"
       ],
       "checked": {
         "at": "2026-11-30",
@@ -698,9 +703,13 @@
           "rustls-symcrypt@0.2.3",
           "rustls-cng-crypto@0.1.2",
           "rustls-mbedcrypto-provider@0.1.2",
+          "rustls-mbedpki-provider@0.2.1",
           "boring-rustls-provider@5.0.1",
           "botan-crypto-provider@1.1.0",
-          "rustls-pure@0.15.5"
+          "rustls-pure@0.15.5",
+          "rustls-scytale@0.11.0-dev.3",
+          "rustls-wolfcrypt-provider@0.1.0",
+          "rustls-ccm@0.2.1"
         ]
       }
     },
@@ -754,6 +763,10 @@
         "botan-sys",
         "wolfssl",
         "wolfssl-sys",
+        "wolfssl-wolfcrypt",
+        "wolfcrypt",
+        "wolfcrypt-rs",
+        "wolfcrypt-sys",
         "nettle",
         "nettle-sys",
         "oqs",
@@ -761,12 +774,13 @@
         "cryptoxide",
         "libcrux",
         "libcrux-*",
+        "scytale",
         "rust-crypto"
       ],
       "covers": [
         "FIPS-PRIMITIVE-*"
       ],
-      "reason": "A cryptographic library other than the selected module: orion, Mbed TLS, Botan, wolfSSL, Nettle, liboqs, cryptoxide, libcrux, or the unmaintained rust-crypto. None is the module this preset selects, and orion, Mbed TLS, liboqs, cryptoxide, libcrux and rust-crypto have no FIPS 140 validation at all.",
+      "reason": "A cryptographic library other than the selected module: orion, Mbed TLS, Botan, wolfSSL and its wolfCrypt bindings, Nettle, liboqs, cryptoxide, libcrux, scytale, or the unmaintained rust-crypto. None is the module this preset selects, and orion, Mbed TLS, liboqs, cryptoxide, libcrux, scytale and rust-crypto have no FIPS 140 validation at all.",
       "remedy": "Use the equivalent operations of the selected module.",
       "references": [
         "https://mbed-tls.readthedocs.io/en/latest/kb/generic/is-mbedtls-fips-certified/",
@@ -797,7 +811,12 @@
           "cryptoxide@0.6.8",
           "libcrux@0.0.7",
           "libcrux-ml-kem@0.0.12",
-          "rust-crypto@0.2.36"
+          "rust-crypto@0.2.36",
+          "wolfssl-wolfcrypt@3.0.0",
+          "wolfcrypt@0.3.0",
+          "wolfcrypt-rs@0.3.0",
+          "wolfcrypt-sys@0.3.0",
+          "scytale@0.11.0"
         ]
       }
     },

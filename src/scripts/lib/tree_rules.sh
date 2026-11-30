@@ -242,6 +242,8 @@ RS_RULES_JQ='
 #                        catalog_sha256, docs}, or null
 #   RS_WAIVERS           preset_waivers as a JSON array of {rule, via, reason}
 #   RS_UNUSED_WAIVERS    allow, warn or deny
+#   RS_UNRESOLVED_EVIDENCE  warn or deny: whether evidence no waiver records
+#                        fails the step
 #   RS_FORBIDDEN         forbidden_packages' patterns, as a JSON array
 #   RS_FORBIDDEN_FEATURES  forbidden_features' patterns, as a JSON array
 rs_rules_params() {
@@ -276,6 +278,14 @@ rs_rules_params() {
         allow | warn | deny) ;;
         *)
             echo "ERROR: unused_waivers must be allow, warn or deny, not '${RS_UNUSED_WAIVERS}'." >&2
+            exit 1
+            ;;
+    esac
+    RS_UNRESOLVED_EVIDENCE=${PARAM_UNRESOLVED_EVIDENCE}
+    case "${RS_UNRESOLVED_EVIDENCE}" in
+        warn | deny) ;;
+        *)
+            echo "ERROR: unresolved_evidence must be warn or deny, not '${RS_UNRESOLVED_EVIDENCE}'." >&2
             exit 1
             ;;
     esac
@@ -448,14 +458,15 @@ rs_rules_log() {
 # pattern as tree-forbid.package or tree-forbid.feature, a preset's rule as
 # tree-forbid.preset.<name>, named by its ID. A waived rule is skipped with
 # its waiver's reason; so is one that doesn't apply, one whose findings are
-# all covered, one that only asks for evidence, and every rule of a selection
+# all covered, one that only asks for evidence (failed instead when
+# unresolved_evidence is deny), and every rule of a selection
 # only_if_reachable skipped. RESULT, on stdin, is evaluate's
 # output, or {} when the selection was skipped.
 rs_rules_junit_cases() {
     local verdict=$1 reason=$2
     # shellcheck disable=SC2016 # jq program, not shell
     jq -c --slurpfile rules <(printf '%s' "${RS_RULES}") --slurpfile preset <(printf '%s' "${RS_PRESET}") \
-        --arg verdict "${verdict}" --arg reason "${reason}" "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $result | $preset[0] as $preset
+        --arg verdict "${verdict}" --arg reason "${reason}" --arg evidence "${RS_UNRESOLVED_EVIDENCE}" "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $result | $preset[0] as $preset
         | [$rules[0][] | . as $r
             | (if .source == "preset" then "tree-forbid.preset.\($preset.name)" elif .packages then "tree-forbid.package" else "tree-forbid.feature" end) as $class
             | ([$result.rules[]? | select(.id == $r.id)] | first) as $status
@@ -469,7 +480,7 @@ rs_rules_junit_cases() {
                 detail: (if $r.source == "preset" then [($found[] | describe), "fix: \($r.remedy)",
                         ([$found[].notes[]?] | unique_in_order(.text)[] | "note (\(.via | join(", "))): \(.text)")]
                     else [$found[] | .path | join(" -> ")] end | join("\n"))}
-              elif $status.status == "evidence-required" then {status: "skipped",
+              elif $status.status == "evidence-required" then {status: (if $evidence == "deny" then "failed" else "skipped" end),
                 message: "evidence required: \($r.reason) Found: \([$result.evidence[] | select(.rule == $r.id) | found] | join(", ")). Show: \($r.remedy)"}
               elif $status.status == "waived" then {status: "skipped",
                 message: "waived\(if $waived[0].waiver.via then " via \($waived[0].waiver.via | join(", "))" else "" end): \($waived[0].waiver.reason)"}
