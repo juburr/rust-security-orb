@@ -86,10 +86,8 @@ RS_RULES_JQ='
               else $c == 0 end);
     def in_versions($reqs): $reqs == null or (.version as $v | any($reqs[]; . as $req | $v | meets($req)));
     def dependents: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$l.path[-2] | split(" ")[0]]) | map_values(unique);
-    # Each package key to the keys of the packages it depends on directly.
-    def children: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.parent] += [$l.key]) | map_values(unique);
-    # The keys reachable from $start (keys), as an object of key: true,
-    # without going past the packages $stop names.
+    # The nodes reachable from $start, as an object of node: true, by the
+    # edges $children holds, without going past the nodes $stop names.
     def reach($start; $children; $stop):
         {seen: ($start | map({key: ., value: true}) | from_entries), queue: $start, i: 0}
         | until(.i >= (.queue | length); .queue[.i] as $n | .i += 1
@@ -97,6 +95,18 @@ RS_RULES_JQ='
                 if .seen[$c] then . else .seen[$c] = true | .queue += [$c] end) end)
         | .seen;
     def label_name: split(" ")[0];
+    # Each line with ctx, its package in one feature context (its key and
+    # features, as cargo tree tells nodes apart: resolver 2 builds a build
+    # dependency apart from a normal one), and parent_ctx, that of the line above.
+    def contexts: reduce .[] as $l ({stack: [], out: []};
+            ($l.key + "\t" + ($l.features | join(","))) as $c
+            | .stack = (.stack[:$l.depth] + [$c])
+            | .out += [$l + {ctx: $c, parent_ctx: (if $l.depth == 0 then null else .stack[$l.depth - 1] end)}])
+        | .out;
+    # The contexts a finding is about: every context of a forbidden package,
+    # and those with the feature for a forbidden feature.
+    def finding_ctx($kctx): .feature as $f
+        | [($kctx[.package // ""] // [])[] | select(if $f == null then true else (.features | index($f)) != null end) | .ctx];
     # Each package key to the keys of the packages that depend on it directly.
     def parents: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$l.parent]) | map_values(unique);
     # The notes of $rule whose via names the violating package or a package
@@ -153,20 +163,26 @@ RS_RULES_JQ='
     def evaluate($rules; $waivers): . as $lines
         | ($lines | map(.name) | unique) as $names
         | ($lines | dependents) as $deps
-        | ($lines | children) as $children
         | ($lines | parents) as $parents
         | ($lines | map({key: .key, value: .name}) | from_entries) as $key_names
         | ($lines | map(select(.depth == 0) | .key) | unique) as $roots
+        # Coverage walks feature contexts, not packages: a feature one context
+        # enables does not cover what another context of the package brings in.
+        | ($lines | contexts) as $cl
+        | ($cl | reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.parent_ctx] += [$l.ctx]) | map_values(unique)) as $cchildren
+        | ($cl | map(select(.depth == 0) | .ctx) | unique) as $croots
+        | ($cl | group_by(.key) | map({key: .[0].key, value: (map({ctx, features}) | unique)}) | from_entries) as $kctx
         | [$rules[] | . as $r | ($r.disposition // "deny") as $disposition | rule_eval($lines; $names) as $e
             | {rule: $r, disposition: $disposition,
                 applies: (if $disposition == "evidence" then $e.findings != [] else $e.applies end),
                 findings: [$e.findings[] | {rule: $r.id, source: $r.source, disposition: $disposition} + .
                     + {reason: $r.reason, remedy: $r.remedy} | with_notes($r; $parents; $key_names)]}] as $evals
-        # Each package a preset rule flags (forbidden, or with a forbidden
-        # feature), with the IDs of the rules that flag it. An evidence rule
-        # flags nothing: it asks for proof, it does not forbid.
-        | ([$evals[].findings[] | select(.source == "preset" and .disposition != "evidence" and (.kind == "package" or .kind == "feature"))]
-            | group_by(.package) | map({key: .[0].package, value: (map(.rule) | unique)}) | from_entries) as $flagged
+        # Each context a preset rule flags (a forbidden package, or one with a
+        # forbidden feature), with the IDs of the rules that flag it. An
+        # evidence rule flags nothing: it asks for proof, it does not forbid.
+        | ([$evals[].findings[] | select(.source == "preset" and .disposition != "evidence" and (.kind == "package" or .kind == "feature"))
+            | .rule as $rule | finding_ctx($kctx)[] | {ctx: ., rule: $rule}]
+            | group_by(.ctx) | map({key: .[0].ctx, value: (map(.rule) | unique)}) | from_entries) as $flagged
         | [$evals[] | . as $e
             | ([$waivers[] | select(.rule == $e.rule.id and $e.rule.source == "preset")] | first) as $waiver
             # The rules whose flagged packages can cover this rule'"'"'s findings:
@@ -177,17 +193,19 @@ RS_RULES_JQ='
                else [] end) as $coverers
             | ([$e.findings[] | select(.kind == "package" or .kind == "feature")] != [] and $coverers != []) as $coverable
             | ($flagged | with_entries(.value |= map(select(. as $id | $coverers | index($id))) | select(.value != []))) as $stop
-            | (if $coverable then reach($roots; $children; $stop) else null end) as $open
-            | (if $coverable then [$e.findings[] | select((.kind == "package" or .kind == "feature") and ($open[.package] | not)) | .package] | unique
-               else [] end) as $hidden
-            # For each covered package, the reported flagged packages above it.
+            | (if $coverable then reach($croots; $cchildren; $stop) else null end) as $open
+            # A finding is covered when none of its contexts is reached
+            # without passing a context a covering rule flags.
+            | [$e.findings[] | . + {ctx: (if $coverable and (.kind == "package" or .kind == "feature") then finding_ctx($kctx) else null end)}
+                | . + {hidden: (.ctx != null and .ctx != [] and (any(.ctx[]; $open[.]) | not))}] as $found
+            | ([$found[] | select(.hidden) | .ctx[]] | unique) as $hidden
+            # For each covered context, the reported flagged packages above it.
             | (if $hidden == [] then {} else
                 reduce ($stop | keys[] | select($open[.])) as $top ({};
-                    reach($children[$top] // []; $children; {}) as $below
-                    | reduce ($hidden[] | select($below[.])) as $h (.; .[$h] += [{package: $top, rule: $stop[$top][0]}]))
+                    reach($cchildren[$top] // []; $cchildren; {}) as $below
+                    | reduce ($hidden[] | select($below[.])) as $h (.; .[$h] += [{package: ($top | split("\t")[0]), rule: $stop[$top][0]}]))
               end) as $above
-            | [$e.findings[] | if (.kind == "package" or .kind == "feature") and (.package as $p | $hidden | index($p)) then
-                    . + {covered_by: ($above[.package] // [])} else . end] as $marked
+            | [$found[] | if .hidden then . + {covered_by: ([.ctx[] | ($above[.] // [])[]] | unique)} else . end | del(.ctx, .hidden)] as $marked
             | [$marked[] | select(.covered_by != null)] as $covered
             | ([$marked[] | select(.covered_by == null)] | waive($waiver; $deps; $roots)) as $w
             | (if $e.disposition == "evidence" then {violations: [], evidence: $w.violations, waived: $w.waived}

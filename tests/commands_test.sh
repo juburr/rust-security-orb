@@ -3246,6 +3246,23 @@ check "a package beneath the copy without the feature isn't covered by the copy 
     said "forbidden: sha2@0.11.2 (FIPS-PRIMITIVE-HASH), reached by work v0.1.0 -> cookie v0.18.1 -> sha2 v0.11.2"
 check "so the cookie waiver doesn't pass it" failed
 
+# One package in two feature contexts (resolver 2 builds a build
+# dependency apart from the normal one): only the normal cookie enables
+# private, so what the build cookie brings in isn't covered by it.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1cookie v0.18.1|private" "1helper v0.1.0|" "2cookie v0.18.1|" "3sha2 v0.11.2|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "a package beneath a context without the feature isn't covered by the context with it" \
+    said "forbidden: sha2@0.11.2 (FIPS-PRIMITIVE-HASH), reached by work v0.1.0 -> helper v0.1.0 -> cookie v0.18.1 -> sha2 v0.11.2"
+check "so the cookie waiver doesn't pass it" failed
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1cookie v0.18.1|private" "2sha2 v0.11.2|" "1helper v0.1.0|" "2cookie v0.18.1|private (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "while beneath the context with it, it is covered, wherever that context repeats" succeeded
+check "listing it" said "covered, only beneath cookie@0.18.1: sha2@0.11.2 (FIPS-PRIMITIVE-HASH)"
+
 # A waived client's rule covers the pure-Rust primitives beneath it, never
 # another library: ring beneath russh or mongodb is ring's violation.
 tree_case
