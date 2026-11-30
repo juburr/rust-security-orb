@@ -57,7 +57,7 @@ SCALARS=(
     # via list, which its author writes on one line.
     title tier docs via
     # Verdicts, outcomes, flags and the messages that explain them.
-    verdict outcome reason IF_ABSENT REQUIRE_REASONS match present EVALUATED LEVEL UNUSED_LEVEL
+    verdict outcome reason IF_ABSENT REQUIRE_REASONS match present EVALUATED LEVEL UNUSED_LEVEL RS_UNUSED_WAIVERS
     # Versions, hashes, times and CI identifiers.
     version RS_TOOL_VERSION sha RS_PROGRAM_SHA256 started
     CIRCLE_BUILD_URL CIRCLE_JOB CIRCLE_SHA1 GITHUB_SERVER_URL GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_SHA GITHUB_JOB

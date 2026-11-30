@@ -255,11 +255,6 @@ fi
 RS_COUNTS=$(jq -c '{selections: length, nodes: (map(.nodes) | add), violations: (map(.violations) | add),
     waived: (map(.waived) | add), covered: (map(.covered) | add), evidence: (map(.evidence) | add),
     skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
-if [[ "${JUNIT}" == true ]]; then
-    rs_junit_suites "${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml" "${SUITES}"
-    RS_REPORTS+=("${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml")
-fi
-
 # A waiver that accepted nothing in any graph the step checked: the rule no
 # longer fails there, or the waiver names the wrong rule or via packages.
 UNUSED="[]"
@@ -267,6 +262,20 @@ if [[ "${RS_PRESET}" != null && "${EVALUATED}" == true ]]; then
     # shellcheck disable=SC2016 # jq program, not shell
     UNUSED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '[.[] | select(.rule as $r | $used[0] | index($r) | not)]' <<< "${RS_WAIVERS}")
     RS_COUNTS=$(jq -c --argjson unused "$(jq 'length' <<< "${UNUSED}")" '. + {unused_waivers: $unused}' <<< "${RS_COUNTS}")
+    # JUnit has a case for each, failed when unused_waivers is deny (which
+    # fails the step) and skipped when it is warn, in a suite of its own.
+    if [[ "${UNUSED}" != "[]" && "${RS_UNUSED_WAIVERS}" != allow ]]; then
+        # shellcheck disable=SC2016 # jq program, not shell
+        SUITES=$(jq -c --arg name "${PARAM_REPORT_NAME}-waivers" --arg mode "${RS_UNUSED_WAIVERS}" --slurpfile unused <(printf '%s' "${UNUSED}") \
+            '. + [{name: $name, cases: [$unused[0][] | {classname: "tree-forbid.unused-waiver", name: .rule,
+                status: (if $mode == "deny" then "failed" else "skipped" end),
+                message: "preset_waivers waives \(.rule)\(if .via then " via \(.via | join(", "))" else "" end), which accepted no violation in any graph this step checked.",
+                detail: .reason}]}]' <<< "${SUITES}")
+    fi
+fi
+if [[ "${JUNIT}" == true ]]; then
+    rs_junit_suites "${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml" "${SUITES}"
+    RS_REPORTS+=("${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml")
 fi
 if [[ "${RS_PRESET}" != null ]]; then
     # shellcheck disable=SC2016,SC2034 # jq program, not shell; read by rs_run_record

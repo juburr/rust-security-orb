@@ -2962,21 +2962,28 @@ tree_case
 tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1serde v1.0.200|std"
 tree_answer '*' graph.txt
 for level in allow warn deny; do
-    run tree_forbid.sh PARAM_PRESET=test-a "PARAM_PRESET_WAIVERS=T-FORBID-ACME: was needed once" "PARAM_UNUSED_WAIVERS=${level}" PARAM_RUN_RECORD=true
+    run tree_forbid.sh PARAM_PRESET=test-a "PARAM_PRESET_WAIVERS=T-FORBID-ACME: was needed once" "PARAM_UNUSED_WAIVERS=${level}" PARAM_RUN_RECORD=true \
+        PARAM_JUNIT=true
     case "${level}" in
         allow)
             check "unused_waivers allow passes an unused waiver" succeeded
             check "without a word" not_said "accepted no violation"
+            check "or a JUnit case" not_file_has "${CASE}/out/junit/tree-forbid.xml" "tree-forbid.unused-waiver"
             ;;
         warn)
             check "warn passes it" succeeded
             check "with a warning" said "WARN: preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked."
+            check "and JUnit skips a case for it" file_has "${CASE}/out/junit/tree-forbid.xml" \
+                '<testcase classname="tree-forbid.unused-waiver" name="T-FORBID-ACME"><skipped message="preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked."/>'
             ;;
         deny)
             check "deny fails the step" failed
             check "with an error" said "ERROR: preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked."
             check "saying why" said "ERROR: preset_waivers has 1 unused waivers, and unused_waivers is deny."
             check "and the run record says findings" json_is "${CASE}/out/tree-forbid.run-record.json" '"\(.outcome) \(.counts.unused_waivers)"' "findings 1"
+            check "JUnit fails a case for it" file_has "${CASE}/out/junit/tree-forbid.xml" \
+                '<testcase classname="tree-forbid.unused-waiver" name="T-FORBID-ACME"><failure message="preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked.">'
+            check "in a suite of its own" file_has "${CASE}/out/junit/tree-forbid.xml" '<testsuite name="tree-forbid-waivers" tests="1" failures="1" skipped="0">'
             ;;
     esac
 done
@@ -3041,6 +3048,29 @@ check "while a rule whose covers names another covers it" said "covered, only be
 run tree_forbid.sh PARAM_PRESET=test-c PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=T-C-BACKEND: reviewed"
 check "so waiving backend leaves hashy failing" said "forbidden: hashy@0.1.0 (T-C-PRIM-HASH)"
 check "with backend waived" said "waived: backend@1.0.0 (T-C-BACKEND): reviewed"
+
+# A workspace member that another member also depends on is a root of the
+# graph: a waiver scoped with via to its dependents doesn't accept it.
+tree_case
+mkdir -p "${CASE}/work/acme"
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|" "1acme v0.1.0 (${CASE}/work/acme)|" "" "0acme v0.1.0 (${CASE}/work/acme)|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_WORKSPACE=true "STUB_MEMBERS=. acme" "PARAM_PRESET_WAIVERS=T-FORBID-ACME via work: only work's use"
+check "a via waiver doesn't accept a package that is also a root" said "forbidden: path:acme@0.1.0 (T-FORBID-ACME)"
+check "saying why" said "    not waived: the waiver for T-FORBID-ACME covers it only via work, but it is also a root of the graph."
+check "the report says so" json_is "${CASE}/out/tree-forbid.json" '.violations[] | select(.rule == "T-FORBID-ACME") | .waiver_gap.root' true
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_WORKSPACE=true "STUB_MEMBERS=. acme" "PARAM_PRESET_WAIVERS=T-FORBID-ACME: a vendored copy"
+check "a waiver without via does" said "waived: path:acme@0.1.0 (T-FORBID-ACME): a vendored copy"
+
+# The same name and version from two sources are two packages: what the
+# path copy brings in isn't the registry copy's.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1client v1.0.0 (${CASE}/work/vendor/client)|" "2hashy v0.1.0|" \
+    "1client v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_PRESET_TIER=strict
+check "a package beneath one source's copy belongs to that copy" said "covered, only beneath path:client@1.0.0: hashy@0.1.0 (T-C-PRIM-HASH)"
+check "not to the other's" not_said "covered, only beneath client@1.0.0:"
 
 begin "tree_forbid: review and evidence"
 tree_case
@@ -3204,6 +3234,17 @@ run tree_forbid.sh PARAM_PRESET=fips-aws-lc
 check "native-tls's rule covers the OpenSSL beneath it, as its covers says" \
     said "covered, only beneath native-tls@0.2.18: openssl@0.10.82 (FIPS-BACKEND-OPENSSL), openssl-sys@0.9.118 (FIPS-BACKEND-OPENSSL)"
 check "reporting native-tls" said "breaks 1 rule(s) of preset fips-aws-lc"
+
+# The same crate version from two sources: only the registry copy enables
+# private, so what the path copy brings in is no covered finding of it.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1cookie v0.18.1 (${CASE}/work/vendor/cookie)|" "2sha2 v0.11.2|" \
+    "1cookie v0.18.1|private"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "a package beneath the copy without the feature isn't covered by the copy with it" \
+    said "forbidden: sha2@0.11.2 (FIPS-PRIMITIVE-HASH), reached by work v0.1.0 -> cookie v0.18.1 -> sha2 v0.11.2"
+check "so the cookie waiver doesn't pass it" failed
 
 # A waived client's rule covers the pure-Rust primitives beneath it, never
 # another library: ring beneath russh or mongodb is ring's violation.

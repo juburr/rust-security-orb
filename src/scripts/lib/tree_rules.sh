@@ -87,8 +87,7 @@ RS_RULES_JQ='
     def in_versions($reqs): $reqs == null or (.version as $v | any($reqs[]; . as $req | $v | meets($req)));
     def dependents: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$l.path[-2] | split(" ")[0]]) | map_values(unique);
     # Each package key to the keys of the packages it depends on directly.
-    def children: (map({key: .label, value: .key}) | from_entries) as $keys
-        | reduce (.[] | select(.depth > 0)) as $l ({}; .[$keys[$l.path[-2]]] += [$l.key]) | map_values(unique);
+    def children: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.parent] += [$l.key]) | map_values(unique);
     # The keys reachable from $start (keys), as an object of key: true,
     # without going past the packages $stop names.
     def reach($start; $children; $stop):
@@ -99,8 +98,7 @@ RS_RULES_JQ='
         | .seen;
     def label_name: split(" ")[0];
     # Each package key to the keys of the packages that depend on it directly.
-    def parents: (map({key: .label, value: .key}) | from_entries) as $keys
-        | reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$keys[$l.path[-2]]]) | map_values(unique);
+    def parents: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$l.parent]) | map_values(unique);
     # The notes of $rule whose via names the violating package or a package
     # above it, on any path: the client whose features decide it.
     def with_notes($rule; $parents; $names): . as $v
@@ -139,14 +137,18 @@ RS_RULES_JQ='
                     | unique_in_order([.package, .pattern]))}
               end
           end;
-    def waive($waiver; $deps):
+    # A waiver with via accepts a package only where every direct dependent
+    # matches it, and never a root of the graph (such as a workspace member
+    # another member also depends on), which nothing above it wraps.
+    def waive($waiver; $deps; $roots):
         reduce .[] as $v ({violations: [], waived: []};
             if $waiver == null then .violations += [$v]
             elif $waiver.via == null then .waived += [$v + {waiver: $waiver}]
             else ($deps[$v.package // ""] // []) as $d | ($waiver.via | globs_re) as $re
                 | [$d[] | select(test($re) | not)] as $others
-                | if ($d | length) > 0 and ($others | length) == 0 then .waived += [$v + {waiver: $waiver}]
-                  else .violations += [$v + {waiver_gap: {via: $waiver.via, other_dependents: $others}}] end
+                | ($v.package != null and ($roots | index($v.package)) != null) as $root
+                | if ($d | length) > 0 and ($others | length) == 0 and ($root | not) then .waived += [$v + {waiver: $waiver}]
+                  else .violations += [$v + {waiver_gap: {via: $waiver.via, other_dependents: $others, root: $root}}] end
             end);
     def evaluate($rules; $waivers): . as $lines
         | ($lines | map(.name) | unique) as $names
@@ -187,7 +189,7 @@ RS_RULES_JQ='
             | [$e.findings[] | if (.kind == "package" or .kind == "feature") and (.package as $p | $hidden | index($p)) then
                     . + {covered_by: ($above[.package] // [])} else . end] as $marked
             | [$marked[] | select(.covered_by != null)] as $covered
-            | ([$marked[] | select(.covered_by == null)] | waive($waiver; $deps)) as $w
+            | ([$marked[] | select(.covered_by == null)] | waive($waiver; $deps; $roots)) as $w
             | (if $e.disposition == "evidence" then {violations: [], evidence: $w.violations, waived: $w.waived}
                else $w + {evidence: []} end) as $w
             | {id: $e.rule.id, source: $e.rule.source, disposition: $e.disposition, applies: $e.applies, covered: $covered} + $w] as $evals
@@ -411,7 +413,10 @@ rs_rules_log() {
             | [($result.violations + ($result.evidence // []))[] | select(.rule == $id)] as $found
             | ($found[] | "  \(describe)",
                 (.waiver_gap // empty | "    not waived: the waiver for \($id) covers it only via \(.via | join(", ")), "
-                    + (if .other_dependents == [] then "and nothing depends on it" else "but it is also a direct dependency of \(.other_dependents | join(", "))" end) + ".")),
+                    + (if .root then "but it is also a root of the graph"
+                        + (if .other_dependents == [] then "" else ", and a direct dependency of \(.other_dependents | join(", "))" end)
+                       elif .other_dependents == [] then "and nothing depends on it"
+                       else "but it is also a direct dependency of \(.other_dependents | join(", "))" end) + ".")),
               ($found[0] | select(.source == "preset") | "    why: \(.reason)",
                   (if .disposition == "evidence" then "    show: " else "    fix: " end) + .remedy),
               ([$found[].notes[]?] | unique_in_order(.text)[] | "    note (\(.via | join(", "))): \(.text)")),

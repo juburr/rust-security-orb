@@ -139,8 +139,9 @@ parameters:
       Violations of the preset's rules to accept, the decision a review rule needs, or where the
       evidence an evidence rule asks for is kept, one waiver a line: RULE-ID: reason, or RULE-ID
       via PACKAGE[, PACKAGE...]: reason, which accepts a violating package only when every
-      package that depends on it directly is one via names (wildcards * and ?). Blank lines and
-      lines starting with # are skipped, and the text is taken as written. A waived violation
+      package that depends on it directly is one via names (wildcards * and ?) and it isn't a
+      root of the graph. Blank lines and lines starting with # are skipped, and the text is
+      taken as written. A waived violation
       passes, and the JSON report, JUnit and run record list it with its reason. A waiver of a
       rule the preset doesn't check at its tier, or without a reason, fails the step.
   unused_waivers:
