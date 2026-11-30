@@ -47,6 +47,32 @@ if [[ "${RS_PRESET}" != null ]]; then
     if [[ "${RS_WAIVERS}" != "[]" ]]; then
         jq -r '.[] | "  waiver: \(.rule)\(if .via then " via \(.via | join(", "))" else "" end): \(.reason)"' <<< "${RS_WAIVERS}"
     fi
+    # Release evidence describes the graph that ships: one delivered target,
+    # without dev-dependencies. target all and dev edges find more, which
+    # suits discovery, and a waiver written for a target or a test that
+    # doesn't ship can hide the same rule where it does.
+    RELEASE_TARGET=$(rs_subst "${PARAM_TARGET}")
+    rs_list edges "${PARAM_EDGES}"
+    DEV_EDGES=true
+    if [[ " ${RS_LIST[*]-} " == *" no-dev "* ]]; then
+        DEV_EDGES=false
+    elif [[ ${#RS_LIST[@]} -gt 0 && " ${RS_LIST[*]} " != *" dev "* && " ${RS_LIST[*]} " != *" all "* && " ${RS_LIST[*]} " != *" no-"* ]]; then
+        DEV_EDGES=false
+    fi
+    if [[ "${RELEASE_TARGET}" == all || "${DEV_EDGES}" == true ]]; then
+        if [[ "${RELEASE_TARGET}" == all ]]; then
+            CHECKED="every target (target: all)"
+        elif [[ -z "${RELEASE_TARGET}" ]]; then
+            CHECKED="the host's target"
+        else
+            CHECKED="target ${RELEASE_TARGET}"
+        fi
+        if [[ "${DEV_EDGES}" == true ]]; then
+            CHECKED="${CHECKED}, dev-dependencies included"
+        fi
+        echo "WARN: The preset checks ${CHECKED}, so it can find code that doesn't ship." >&2
+        echo "WARN: For release evidence, run it once per delivered target (such as target: x86_64-unknown-linux-gnu), with edges: no-dev and the release's features." >&2
+    fi
 fi
 # The check runs only when only_if_reachable is in the graph of
 # only_if_reachable_from (or of the selection itself), as when a feature only
@@ -101,6 +127,7 @@ SUITES="[]"
 WAIVED_USED="[]"
 EVALUATED=false
 PRESET_VIOLATIONS="[]"
+EVIDENCE="[]"
 for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
     manifest=${RS_TREE_MANIFESTS[i]}
     slug=${RS_TREE_SLUGS[i]}
@@ -151,7 +178,9 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
             "${RS_TREE_JQ}${RS_RULES_JQ}"'evaluate($rules[0]; $waivers[0])' "${base}.tree.txt.json")
         violations=$(jq -c '.violations' <<< "${result}")
         PRESET_VIOLATIONS=$(jq -c --slurpfile seen <(printf '%s' "${PRESET_VIOLATIONS}") \
-            "${RS_TREE_JQ}${RS_RULES_JQ}"'$seen[0] + [.violations[] | select(.source == "preset") | {rule, reason, found: found}]' <<< "${result}")
+            "${RS_TREE_JQ}${RS_RULES_JQ}"'$seen[0] + [.violations[] | select(.source == "preset") | {rule, disposition, reason, found: found}]' <<< "${result}")
+        EVIDENCE=$(jq -c --slurpfile seen <(printf '%s' "${EVIDENCE}") \
+            "${RS_TREE_JQ}${RS_RULES_JQ}"'$seen[0] + [.evidence[] | {rule, found: found}]' <<< "${result}")
         WAIVED_USED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '$used[0] + [.waived[].rule] | unique' <<< "${result}")
         EVALUATED=true
         nodes=$(jq -c "${RS_TREE_JQ}"'nodes' "${base}.tree.txt.json")
@@ -186,17 +215,19 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
             only_if_reachable: (if $reachable == "" then null else {package: $reachable, from: (if $from == "" then null else $from end)} end),
             verdict: $verdict, reason: (if $reason == "" then null else $reason end), nodes: $nodes[0],
             rules: [$rules[0][] | . as $r | . + (([$result.rules[]? | select(.id == $r.id)] | first)
-                // {status: (if $verdict == "skipped" then "skipped" else null end), violations: 0, waived: 0, covered: 0}
-                | {status, violations, waived, covered})],
+                // {status: (if $verdict == "skipped" then "skipped" else null end), violations: 0, waived: 0, covered: 0, evidence: 0}
+                | {status, violations, waived, covered, evidence})],
             waivers: [$waivers[0][] | . as $w | . + {used: (if $verdict == "skipped" then null else any($result.waived[]?; .rule == $w.rule) end)}],
-            violations: ($result.violations // []), waived: ($result.waived // []), covered: ($result.covered // [])
+            violations: ($result.violations // []), waived: ($result.waived // []), covered: ($result.covered // []),
+            evidence: ($result.evidence // [])
         }' > "${base}.json"
     RS_REPORTS+=("${base}.json")
     INDEX=$(jq -c --arg manifest "${manifest}" --arg slug "${slug}" --arg report "${base}.json" --arg verdict "${verdict}" \
         --argjson nodes "$(jq 'length' <<< "${nodes}")" --argjson violations "$(jq 'length' <<< "${violations}")" \
         --argjson waived "$(jq '.waived // [] | length' <<< "${result}")" --argjson covered "$(jq '.covered // [] | length' <<< "${result}")" \
+        --argjson evidence "$(jq '.evidence // [] | length' <<< "${result}")" \
         '. + [{manifest: $manifest, slug: $slug, report: $report, verdict: $verdict, nodes: $nodes, violations: $violations,
-            waived: $waived, covered: $covered}]' <<< "${INDEX}")
+            waived: $waived, covered: $covered, evidence: $evidence}]' <<< "${INDEX}")
     if [[ "${JUNIT}" == true ]]; then
         # One test case per rule: each forbidden package and feature pattern,
         # and each of the preset's rules.
@@ -222,7 +253,8 @@ if [[ "${RS_TREE_MULTI}" == true ]]; then
 fi
 # shellcheck disable=SC2034 # read by rs_run_record
 RS_COUNTS=$(jq -c '{selections: length, nodes: (map(.nodes) | add), violations: (map(.violations) | add),
-    waived: (map(.waived) | add), covered: (map(.covered) | add), skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
+    waived: (map(.waived) | add), covered: (map(.covered) | add), evidence: (map(.evidence) | add),
+    skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
 if [[ "${JUNIT}" == true ]]; then
     rs_junit_suites "${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml" "${SUITES}"
     RS_REPORTS+=("${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml")
@@ -272,12 +304,20 @@ fi
 if [[ "${PRESET_VIOLATIONS}" != "[]" ]]; then
     # shellcheck disable=SC2016 # jq program, not shell
     jq -r --arg level "${LEVEL}" "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $all | [.[].rule] | unique_in_order(.)[] as $rule | [$all[] | select(.rule == $rule)]
-        | "\($level): \($rule): \(.[0].reason) Found: \([.[].found] | unique_in_order(.) | join(", "))."' \
+        | "\($level): \($rule)\(if .[0].disposition == "review" then " (review)" else "" end): \(.[0].reason) Found: \([.[].found] | unique_in_order(.) | join(", "))."' \
         <<< "${PRESET_VIOLATIONS}" >&2
     DOCS=$(jq -r '.docs // empty' <<< "${RS_PRESET}")
     if [[ -n "${DOCS}" ]]; then
         echo "${LEVEL}: Each rule's fix is in the log above, and in ${DOCS}." >&2
     fi
+fi
+# What the graph can't show, which doesn't fail the step: the release proves
+# it elsewhere, and a waiver records where.
+if [[ "${EVIDENCE}" != "[]" ]]; then
+    # shellcheck disable=SC2016 # jq program, not shell
+    jq -r "${RS_TREE_JQ}${RS_RULES_JQ}"'. as $all | [.[].rule] | unique_in_order(.)[] as $rule | [$all[] | select(.rule == $rule)]
+        | "WARN: \($rule) needs evidence from outside the graph (\([.[].found] | unique_in_order(.) | join(", "))): what to show is in the log above."' \
+        <<< "${EVIDENCE}" >&2
 fi
 if [[ "${UNUSED}" != "[]" && "${RS_UNUSED_WAIVERS}" != allow ]]; then
     UNUSED_LEVEL=WARN
@@ -317,5 +357,7 @@ if [[ "${TOTAL}" -gt 0 ]]; then
     fi
 elif [[ "${FINDINGS}" == true ]]; then
     MESSAGE="preset_waivers has $(jq 'length' <<< "${UNUSED}") unused waivers, and unused_waivers is deny."
+elif [[ "${EVIDENCE}" != "[]" ]]; then
+    MESSAGE="${MESSAGE} Evidence from outside the graph is still needed for $(jq -r '[.[].rule] | unique | join(", ")' <<< "${EVIDENCE}")."
 fi
 rs_gate "${FINDINGS}" "${REPORT_ONLY}" "${MESSAGE}"

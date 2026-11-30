@@ -19,6 +19,15 @@
       ],
       "revision": 1,
       "rules_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "test-c": {
+      "title": "Test C",
+      "summary": "A preset for coverage between rules, dispositions and versions.",
+      "caveats": [
+        "None."
+      ],
+      "revision": 1,
+      "rules_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   },
   "rules": [
@@ -183,6 +192,143 @@
       ],
       "reason": "acmes before 2.0 is not allowed.",
       "remedy": "Update acmes.",
+      "references": []
+    },
+    {
+      "id": "T-C-CLIENT",
+      "title": "client",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "client"
+      ],
+      "covers": [
+        "T-C-PRIM-*"
+      ],
+      "reason": "client does its own crypto.",
+      "remedy": "Replace client.",
+      "references": []
+    },
+    {
+      "id": "T-C-BACKEND",
+      "title": "backend",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "backend"
+      ],
+      "reason": "backend is another library.",
+      "remedy": "Remove backend.",
+      "references": []
+    },
+    {
+      "id": "T-C-REVIEW",
+      "title": "dbclient",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "dbclient"
+      ],
+      "reason": "dbclient hashes passwords when it has one.",
+      "remedy": "Decide whether it logs in with a password.",
+      "references": []
+    },
+    {
+      "id": "T-C-EVIDENCE",
+      "title": "module-sys",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "evidence",
+      "packages": [
+        "module-sys"
+      ],
+      "reason": "The graph does not show which module module-sys links.",
+      "remedy": "That the binary links the certified module.",
+      "references": []
+    },
+    {
+      "id": "T-C-RC",
+      "title": "rcpkg's release candidates",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "rcpkg"
+      ],
+      "versions": [
+        ">=1.0.0-rc.2, <1.0.0"
+      ],
+      "reason": "rcpkg's late release candidates are broken.",
+      "remedy": "Update rcpkg.",
+      "references": []
+    },
+    {
+      "id": "T-C-OLD",
+      "title": "oldpkg before 1.0",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "oldpkg"
+      ],
+      "versions": [
+        "<1.0"
+      ],
+      "reason": "oldpkg before 1.0 is broken.",
+      "remedy": "Update oldpkg.",
+      "references": []
+    },
+    {
+      "id": "T-C-PRIM-HASH",
+      "title": "hashy",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "hashy"
+      ],
+      "covers": [
+        "T-C-PRIM-*"
+      ],
+      "reason": "hashy is a pure-Rust hash.",
+      "remedy": "Hash with the module.",
+      "references": []
+    },
+    {
+      "id": "T-C-PRIM-RNG",
+      "title": "rng",
+      "presets": [
+        "test-c"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "rng"
+      ],
+      "covers": [
+        "T-C-PRIM-*"
+      ],
+      "reason": "rng is not the module's generator.",
+      "remedy": "Draw from the module.",
       "references": []
     }
   ]

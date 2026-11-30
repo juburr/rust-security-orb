@@ -55,8 +55,8 @@ inputs:
       Also write JUnit XML, one test case per forbidden package and feature pattern and per preset
       rule, to output_dir/junit, for a JUnit reader such as a test report action: a rule something
       broke fails, with the path to it (and for a preset rule, why and how to fix it); a waived
-      rule, a rule that doesn't apply, and every rule when only_if_reachable doesn't hold, are
-      skipped.
+      rule, a rule that doesn't apply or only asks for evidence, and every rule when
+      only_if_reachable doesn't hold, are skipped.
     default: "false"
   locked:
     description: >
@@ -114,20 +114,26 @@ inputs:
       system's OpenSSL with its FIPS provider, through the openssl crate, native-tls or a rustls
       provider built on OpenSSL). Each rule has an ID, such as FIPS-BACKEND-RING, and every
       violation is reported with why it matters and how to fix it; docs/presets.md lists them.
-      A preset checks the dependency graph, not how the program uses it: passing is evidence
-      for an assessment, not a FIPS 140 validation. Empty, the default, checks no preset.
+      Review rules flag crates whose use the graph can't judge, and fail until fixed or waived;
+      evidence rules never fail, and say what to show from outside the graph, such as which
+      module the build links. A preset checks dependency hygiene, not how the program uses
+      what it links: passing is one piece of evidence for an assessment, not a FIPS 140
+      validation. Check each delivered target with edges no-dev: target all, or dev-dependencies,
+      makes the step warn that it can find code that doesn't ship. Empty, the default, checks
+      no preset.
     default: ""
   preset_tier:
     description: >
       Which of the preset's rules to check: standard, the default, forbids the other
       cryptographic libraries and providers and requires the FIPS builds of the selected one;
       strict also forbids pure-Rust implementations of cryptographic algorithms (hashes,
-      ciphers, MACs, signatures), which are common in graphs for purposes other than security,
-      so expect to waive some of them with a reason.
+      ciphers, MACs, signatures) and random number sources outside the module, which are common
+      in graphs for purposes other than security, so expect to waive some of them with a reason.
     default: standard
   preset_waivers:
     description: >
-      Violations of the preset's rules to accept, one waiver a line: RULE-ID: reason, or RULE-ID
+      Violations of the preset's rules to accept, the decision a review rule needs, or where the
+      evidence an evidence rule asks for is kept, one waiver a line: RULE-ID: reason, or RULE-ID
       via PACKAGE[, PACKAGE...]: reason, which accepts a violating package only when every
       package that depends on it directly is one via names (wildcards * and ?). Blank lines and
       lines starting with # are skipped, and the text is taken as written. A waived violation

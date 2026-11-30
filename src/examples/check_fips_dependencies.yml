@@ -1,13 +1,15 @@
 description: >
-  Check that a FIPS 140 build gets its cryptography from one validated module:
-  tree_forbid's fips-aws-lc preset forbids ring, OpenSSL and the other
-  cryptographic libraries, and requires aws-lc-rs and rustls with their fips
-  features, in the graph the shipped binary links (fips-openssl does the same
-  for the system's OpenSSL). Each violation names its rule, the path to it, why
-  it matters and how to fix it. The strict tier adds rules against pure-Rust
+  Check a FIPS 140 build's dependency hygiene: tree_forbid's fips-aws-lc preset
+  forbids ring, OpenSSL and the other cryptographic libraries, and requires
+  aws-lc-rs and rustls with their fips features, in the graph the shipped binary
+  links: one delivered target, without dev-dependencies (fips-openssl does the
+  same for the system's OpenSSL). Each violation names its rule, the path to it,
+  why it matters and how to fix it, and the log says what to show from outside
+  the graph, such as which AWS-LC module the build links; a waiver records where
+  that evidence is kept. The strict tier adds rules against pure-Rust
   cryptographic algorithms; a waiver accepts one, with a reason, only beneath
   the package via names. A preset reads the graph, not how the program uses it:
-  passing is evidence for an assessment, not a FIPS 140 validation.
+  passing is one piece of evidence for an assessment, not a FIPS 140 validation.
 
 usage:
   version: 2.1
@@ -22,6 +24,7 @@ usage:
         - rust-security/tree_forbid:
             report_name: fips-server
             package: server
+            target: x86_64-unknown-linux-gnu
             edges: no-dev
             preset: fips-aws-lc
             junit: true
@@ -30,11 +33,13 @@ usage:
         - rust-security/tree_forbid:
             report_name: fips-server-strict
             package: server
+            target: x86_64-unknown-linux-gnu
             edges: no-dev
             preset: fips-aws-lc
             preset_tier: strict
             preset_waivers: |
               FIPS-PRIMITIVE-HASH via cache-key: SHA-256 names cached artifacts; nothing relies on it for security.
+              FIPS-EVIDENCE-AWS-LC-MODULE: the release's build log shows the certified module, kept with the release.
             unused_waivers: deny
             junit: true
             run_record: true

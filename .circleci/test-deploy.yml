@@ -523,9 +523,10 @@ jobs:
   # in the backend-a build, as a package and as a feature, and smallvec's only dependent is the
   # fixture (in the standalone workspace too, through {root}), until the default feature that links
   # it is off. A skipped check says so, and a stale lockfile is an error for both commands. The
-  # FIPS presets pass the crypto fixture's graphs built for them, accept waived violations (with
-  # what is only beneath them covered), and fail the others, naming the rule, the newest aws-lc-rs
-  # (crypto-latest) included.
+  # FIPS presets, on the graph that ships (one target, no dev-dependencies), pass the crypto
+  # fixture's graphs built for them while asking for the evidence the graph can't give, accept
+  # waived violations (with what their rules cover beneath them), and fail the others, naming the
+  # rule.
   graph-test:
     docker:
       - image: cimg/rust:1.99
@@ -593,6 +594,7 @@ jobs:
           preset_tier: strict
           features: fips
           edges: no-dev
+          target: x86_64-unknown-linux-gnu
           junit: true
           run_record: true
           store_artifacts: false
@@ -603,6 +605,7 @@ jobs:
           preset: fips-openssl
           features: openssl
           edges: no-dev
+          target: x86_64-unknown-linux-gnu
           junit: true
           run_record: true
           store_artifacts: false
@@ -613,9 +616,11 @@ jobs:
           preset: fips-aws-lc
           features: fips openssl
           edges: no-dev
+          target: x86_64-unknown-linux-gnu
           preset_waivers: |
             # openssl and openssl-sys, only where the fixture and openssl link them.
             FIPS-BACKEND-OPENSSL via rso-crypto-fixture, openssl: a test of waivers on a real graph
+            FIPS-EVIDENCE-AWS-LC-MODULE: a test fixture, which ships nothing
           unused_waivers: deny
           junit: true
           run_record: true
@@ -628,11 +633,13 @@ jobs:
           preset_tier: strict
           features: fips postgres
           edges: no-dev
+          target: x86_64-unknown-linux-gnu
           preset_waivers: |
             # The fixture stands for a service whose clients authenticate with TLS certificates.
             FIPS-AUTH-POSTGRES-SCRAM: clients authenticate with TLS certificates, so SCRAM never runs
             FIPS-PRIMITIVE-HASH via postgres-protocol, tokio-postgres-rustls: SCRAM and its channel binding, accepted with FIPS-AUTH-POSTGRES-SCRAM
             FIPS-PRIMITIVE-CHACHA via rand: rand makes no secret values here
+            FIPS-PRIMITIVE-RANDOM via rand: rand makes no secret values here
           unused_waivers: deny
           junit: true
           run_record: true
@@ -653,15 +660,20 @@ jobs:
             jq -e '.expected == ["path:rso-standalone@0.1.0", "smallvec@1.6.0"]' expect-smallvec-root-standalone.json
             jq -e '.present == false and .verdict == "passed"' expect-smallvec-absent.json
             jq -e '.verdict == "passed" and .preset.name == "fips-aws-lc" and .preset.tier == "strict"
-              and ([.rules[] | select(.source == "preset") | .status] | all(. == "passed" or . == "not-applicable"))
-              and ([.nodes[].name] | index("aws-lc-fips-sys"))' preset-fips-aws-lc.json
-            jq -e '.preset.name == "fips-aws-lc" and .preset.revision >= 1 and (.preset.rules | index("FIPS-BACKEND-RING"))' preset-fips-aws-lc.run-record.json
+              and ([.rules[] | select(.source == "preset" and .id != "FIPS-EVIDENCE-AWS-LC-MODULE") | .status] | all(. == "passed" or . == "not-applicable"))
+              and (.rules[] | select(.id == "FIPS-EVIDENCE-AWS-LC-MODULE") | .status == "evidence-required")
+              and ([.evidence[].package | split("@")[0]] == ["aws-lc-fips-sys"]) and .violations == []' preset-fips-aws-lc.json
+            jq -e '.preset.name == "fips-aws-lc" and .preset.revision >= 1 and (.preset.rules | index("FIPS-BACKEND-RING"))
+              and .outcome == "passed" and .counts.evidence == 1' preset-fips-aws-lc.run-record.json
+            grep -q '<testcase classname="tree-forbid.preset.fips-aws-lc" name="FIPS-EVIDENCE-AWS-LC-MODULE"><skipped message="evidence required: ' junit/preset-fips-aws-lc.xml
             grep -q '<testcase classname="tree-forbid.preset.fips-aws-lc" name="FIPS-BUILD-AWS-LC-RS"></testcase>' junit/preset-fips-aws-lc.xml
-            jq -e '.verdict == "passed" and .preset.name == "fips-openssl"' preset-fips-openssl.json
-            jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-BACKEND-OPENSSL"]
-              and ([.waived[].package | split("@")[0]]) == ["openssl"] and ([.covered[].package | split("@")[0]]) == ["openssl-sys"]' preset-waived.json
-            jq -e '.preset.waivers[0].used == true and .counts.waived == 1 and .counts.covered == 1' preset-waived.run-record.json
-            jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-AUTH-POSTGRES-SCRAM", "FIPS-PRIMITIVE-CHACHA", "FIPS-PRIMITIVE-HASH"]
+            jq -e '.verdict == "passed" and .preset.name == "fips-openssl"
+              and ([.evidence[] | "\(.rule) \(.package | split("@")[0])"] == ["FIPS-EVIDENCE-OPENSSL-PROVIDER openssl-sys"])' preset-fips-openssl.json
+            jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-BACKEND-OPENSSL", "FIPS-EVIDENCE-AWS-LC-MODULE"]
+              and ([.waived[].package | split("@")[0]] | sort) == ["aws-lc-fips-sys", "openssl"] and ([.covered[].package | split("@")[0]]) == ["openssl-sys"]
+              and .evidence == []' preset-waived.json
+            jq -e '([.preset.waivers[].used] | all) and .counts.waived == 2 and .counts.covered == 1 and .counts.evidence == 0' preset-waived.run-record.json
+            jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-AUTH-POSTGRES-SCRAM", "FIPS-PRIMITIVE-CHACHA", "FIPS-PRIMITIVE-HASH", "FIPS-PRIMITIVE-RANDOM"]
               and ([.covered[] | select(.covered_by[0].package | startswith("postgres-protocol@")) | .package | split("@")[0]] | sort) == ["hmac", "md-5"]' preset-postgres.json
       - run:
           name: Verify What Must Fail Fails
@@ -694,13 +706,17 @@ jobs:
               features=openssl-vendored edges=no-dev
             expect_failure "ERROR: FIPS-BACKEND-AWS-LC: " tree_forbid working_dir=tests/fixtures/crypto preset=fips-openssl \
               features=fips edges=no-dev
-            # The newest aws-lc-rs builds AWS-LC-FIPS 4.x, which no certificate covers yet.
-            expect_failure "forbidden: aws-lc-fips-sys@0.14" tree_forbid working_dir=tests/fixtures/crypto-latest preset=fips-aws-lc edges=no-dev
-            grep -qF "ERROR: FIPS-BUILD-AWS-LC-VALIDATED: " /tmp/run.log
-            # tokio-postgres authenticates with SCRAM in pure Rust, until a waiver says why that's acceptable.
-            expect_failure "forbidden: postgres-protocol@" tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc \
+            # tokio-postgres authenticates with SCRAM in pure Rust when it has a password: it needs review,
+            # recorded as a waiver.
+            expect_failure "review: postgres-protocol@" tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc \
               features="fips postgres" edges=no-dev
-            grep -qF "ERROR: FIPS-AUTH-POSTGRES-SCRAM: " /tmp/run.log
+            grep -qF "ERROR: FIPS-AUTH-POSTGRES-SCRAM (review): " /tmp/run.log
+            # Evidence never fails the step, and target all with dev-dependencies warns that it checks
+            # code that doesn't ship.
+            bash tests/run_command.sh tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc features=fips > /tmp/run.log 2>&1
+            cat /tmp/run.log
+            grep -qF "WARN: FIPS-EVIDENCE-AWS-LC-MODULE needs evidence from outside the graph (aws-lc-fips-sys@0.14" /tmp/run.log
+            grep -qF "WARN: The preset checks every target (target: all), dev-dependencies included" /tmp/run.log
             # smallvec gone without the default feature, with if_absent fail.
             expect_failure "smallvec is not in the graph" tree_expect working_dir=tests/fixtures/app no_default_features=true \
               invert=smallvec depth=1 expected="smallvec@1.6.0 path:rso-fixture@0.1.0"
