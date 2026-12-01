@@ -25,8 +25,9 @@
 #   - disposition (preset rules): deny, the default, and review fail the step
 #     until a waiver accepts the violation (review marks a finding that needs
 #     a decision, such as whether a client's password login ever runs);
-#     evidence never fails it, and lists what the graph can't show, such as
-#     which module a FIPS build links, for the release to prove elsewhere
+#     evidence lists what the graph can't show, such as which module a FIPS
+#     build links, for the release to prove elsewhere, and fails the step only
+#     when unresolved_evidence is deny (tree_forbid.sh decides that)
 #   - covers (preset rules): patterns of the rule IDs whose findings beneath
 #     this rule's flagged packages it accounts for (see evaluate)
 #

@@ -55,8 +55,10 @@ inputs:
       Also write JUnit XML, one test case per forbidden package and feature pattern and per preset
       rule, to output_dir/junit, for a JUnit reader such as a test report action: a rule something
       broke fails, with the path to it (and for a preset rule, why and how to fix it); a waived
-      rule, a rule that doesn't apply or only asks for evidence, and every rule when
-      only_if_reachable doesn't hold, are skipped.
+      rule, a rule that doesn't apply or only asks for evidence (which fails instead with
+      unresolved_evidence deny), and every rule when only_if_reachable doesn't hold, are
+      skipped. With unused_waivers warn or deny, a <report_name>-waivers suite has a case for
+      each unused waiver.
     default: "false"
   locked:
     description: >
