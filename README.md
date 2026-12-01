@@ -73,6 +73,7 @@ Every tool is checked against a SHA-512 this orb pins: release binaries for x86_
 | **SARIF and JUnit** | cargo-deny's SARIF exits 0 whatever it finds; JUnit means writing a converter | Every reporting command writes SARIF (where the tool can), JUnit on request, and stores both |
 | **Shipped binaries** | Hope the lockfile matches what the binary links, and that strip kept the audit data | `verify_auditable` reads the data back from the final file, and `audit_bin` checks that file |
 | **Graph boundaries and exception premises** | `cargo tree \| grep` steps, where a resolve failure, `grep`'s exit code or a `SIGPIPE` reads as "nothing forbidden" | `tree_forbid` and `tree_expect` check cargo tree's own exit code, parse every line, and fail closed |
+| **FIPS 140 dependency hygiene** | A ban list kept by hand, which can't say "aws-lc-rs, but only with fips", misses the client that hashes passwords in pure Rust, and fails without saying why | `tree_forbid`'s `fips-aws-lc` and `fips-openssl` presets: maintained rules for other cryptographic libraries, FIPS builds and clients' own cryptography, each failure with its reason, fix and client notes, the evidence the graph can't give, and waivers that need a reason |
 
 ## 🔄 How It Works
 
@@ -386,7 +387,7 @@ Neither tool has expiry dates for exceptions, so the orb doesn't invent one: a f
 
 ### Guard Boundaries and Exception Premises in the Graph
 
-`deny.toml` bans whole crates by exact name, for the one graph its run resolves. Two kinds of rule need more, and `tree_forbid` and `tree_expect` check them against the graph `cargo tree` resolves for exactly the selection you name, with no policy file of their own: the parameters are the rule.
+`deny.toml` bans whole crates by exact name, for the one graph its run resolves. Two kinds of rule need more, and `tree_forbid` and `tree_expect` check them against the graph `cargo tree` resolves for exactly the selection you name, with no policy file of their own: the parameters are the rule. (`tree_forbid`'s presets, below, are rules the orb maintains for you.)
 
 **Boundaries**: "the server binary never links an HTTP client, a worker-only crate, or a crate family we're replacing":
 
@@ -437,9 +438,72 @@ Neither tool has expiry dates for exceptions, so the orb doesn't invent one: a f
 
 Both commands run `cargo tree --locked` by default, check its exit code before reading its output, parse every line (one that doesn't parse is an error, as is a graph that doesn't start where the selection says), and fail closed: a stale lockfile, a wrong `manifest_path` or a typo in `package` stops the step even with `report_only`. `exception` names what each check is a premise of, in its JSON report and run record. Each keeps what `cargo tree` printed (`<report_name>.tree.txt`, and `.graph.txt` or `.reachability.txt` for the full graph they also read), so an assessor sees exactly what was evaluated.
 
+### Check a FIPS 140 Build's Cryptography
+
+A FIPS 140 build gets its cryptography from one validated module, and a Rust graph makes that easy to lose: a crate's default features pick `ring`, a TLS crate pulls in OpenSSL beside AWS-LC, `aws-lc-rs` is built without its `fips` feature, or a database client hashes its password exchange in pure Rust. `tree_forbid`'s `preset` checks the graph for that dependency hygiene, with named rules the orb maintains, so you don't keep the list yourself. Check the graph that ships: one delivered target, `edges: no-dev`, and the release's features.
+
+```yaml
+- rust-security/tree_forbid:
+    report_name: fips-server
+    package: server
+    target: x86_64-unknown-linux-gnu
+    edges: no-dev
+    preset: fips-aws-lc
+    unresolved_evidence: deny
+    junit: true
+    run_record: true
+```
+
+With `target: all` (the default) or dev-dependencies in the graph, the step warns that it can find code that doesn't ship: useful for discovery, but a release's evidence comes from one run per delivered target. A release gate also sets `unresolved_evidence: deny`, so the step fails until a waiver records where the evidence the graph can't give is kept (see below).
+
+Pick the preset for your module:
+
+| Preset | For | Forbids | Requires | Asks for evidence of |
+| --- | --- | --- | --- | --- |
+| `fips-aws-lc` | AWS-LC's FIPS module, through `aws-lc-rs` (usually as rustls's provider) | `ring`, OpenSSL, `native-tls`, BoringSSL, libsodium, other rustls providers and libraries | `aws-lc-rs` and `rustls` with their `fips` features, wherever they are in the graph | which AWS-LC module the build links (`FIPS-EVIDENCE-AWS-LC-MODULE`) |
+| `fips-openssl` | The system's OpenSSL with its FIPS provider, through `openssl`, `native-tls` or rustls with `rustls-openssl` | `ring`, AWS-LC, BoringSSL, libsodium, other rustls providers and libraries, and an OpenSSL compiled into the build (`openssl-src`, the `vendored` features) | `rustls-openssl` wherever rustls is in the graph | that OpenSSL runs a validated FIPS provider (`FIPS-EVIDENCE-OPENSSL-PROVIDER`) |
+
+Both presets also flag well-known clients that authenticate, sign or encrypt in pure Rust, outside the module: PostgreSQL's SCRAM password exchange (tokio-postgres, sqlx), MySQL's and MongoDB's, NATS NKeys, AWS request signing (`aws-sigv4`), NTLM, JWTs and OpenID Connect tokens verified in pure Rust, WebAuthn, SSH (`russh`, `thrussh`), OpenPGP (rPGP, and Sequoia's backends outside the module), age, Noise (`snow`'s built-in resolvers), PKCS#12 key stores, and signed or private cookies. [docs/presets.md](docs/presets.md) lists every rule, with why it matters, how to fix it, its references, the crate versions its claims were checked against, and notes for the common clients it reaches through, generated from the catalog the command reads.
+
+A violation is reported with the path to it, why it matters, how to fix it and the notes for the clients above it, in the log, the JSON report, JUnit and the run record:
+
+```text
+  forbidden: ring@0.17.14 (FIPS-BACKEND-RING), reached by server v0.1.0 -> sqlx v0.9.1 -> sqlx-core v0.9.1 -> rustls v0.23.46 -> ring v0.17.14
+    why: ring implements its own cryptography and has no FIPS 140 validation.
+    fix: Switch the crate that depends on ring to its aws-lc-rs backend: ...
+    note (sqlx, sqlx-core): sqlx's tls-rustls feature means tls-rustls-ring: use tls-rustls-aws-lc-rs instead.
+ERROR: FIPS-BACKEND-RING: ring implements its own cryptography and has no FIPS 140 validation. Found: ring@0.17.14.
+```
+
+Most clients reach the FIPS build through Cargo's feature unification: enable the `fips` features of `rustls` and `aws-lc-rs` where the build chooses its cryptography, in the binary or in a shared crate every binary depends on, and every crate that uses them gets the FIPS build.
+
+Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. A review rule flags a crate whose use the graph can't judge, such as a database client that runs its pure-Rust password exchange only when it is given a password: it fails the step (`review:` in the log) until it is fixed, or a waiver records the decision. An evidence rule lists what the graph can't show (`evidence:`, with what to show) and warns; a waiver records where that evidence is kept. With `unresolved_evidence: deny`, which a release gate should set, evidence no waiver records fails the step, and the run record says `findings`; with `warn`, the default, the step passes and the run record's `counts.evidence` says how much is still to show.
+
+A crate that only another flagged crate brings in is reported as covered by it, not as a violation of its own, when that crate's rule covers it: every rule covers its own findings, a client's or library's rule covers the pure-Rust primitives beneath it, and `FIPS-BACKEND-NATIVE-TLS` covers the OpenSSL it brings in. So `russh` is one violation, not twenty, and removing or waiving it settles the primitives beneath it, but never another rule's library: `ring` beneath a waived `russh` or `mongodb` is still `ring`'s violation.
+
+`preset_tier: strict` adds rules against pure-Rust implementations of cryptographic algorithms (RustCrypto's hashes, ciphers, MACs and signatures) and random number sources outside the module (`getrandom`, `rand`'s ChaCha). Those are in most graphs for reasons other than security, such as `sha2` for a migration checksum or `getrandom` for a hash seed, so the strict tier expects waivers. A waiver accepts a rule's violations, by rule ID, with a reason, and `via` limits it to a package whose every direct dependent it names, as cargo-deny's `wrappers` do:
+
+```yaml
+    preset: fips-aws-lc
+    preset_tier: strict
+    preset_waivers: |
+      # Reviewed with the security team, 2026-11.
+      FIPS-AUTH-POSTGRES-SCRAM: clients authenticate with TLS certificates, so SCRAM never runs
+      FIPS-PRIMITIVE-HASH via postgres-protocol, tokio-postgres-rustls: SCRAM and its channel binding, accepted above
+      FIPS-PRIMITIVE-CHACHA via rand: rand makes no secret values; keys and tokens come from aws_lc_rs::rand
+      FIPS-PRIMITIVE-RANDOM via rand: as above
+      FIPS-EVIDENCE-AWS-LC-MODULE: the release's build log shows the certified module, kept with the release
+```
+
+A waived violation passes, and is listed with its reason in the JSON report, as a skipped JUnit case and in the run record. A waiver for a rule the preset doesn't check at its tier, or without a reason, fails the step, and one that accepted nothing is reported (`unused_waivers`: `allow`, `warn` by default, or `deny`). A violation a `via` waiver doesn't cover says which other package depends on it, or that it is a root of the graph itself, such as a workspace member another member also depends on. Waivers are yours to write: the presets hold the rules every user of a module shares, and your own policy, such as crates your organization forbids beyond them, goes in `forbidden_packages`, `forbidden_features` or cargo-deny's `[bans]`.
+
+Which module a build links is decided when it is built, not by the graph. `aws-lc-fips-sys` builds its bundled AWS-LC source (AWS-LC FIPS 4.2.0 in 0.14.4) unless it is pointed at a separately built module, and a certificate covers one exact version built as its security policy says, such as AWS-LC FIPS 4.0.0 (certificate #5596). So `FIPS-EVIDENCE-AWS-LC-MODULE` asks you to show it, for example by building the certified module and pointing `aws-lc-fips-sys` at it with `AWS_LC_FIPS_SYS_SYSTEM_DIR`, and checking `awslc_version_string()` and `aws_lc_rs::try_fips_mode()` in the shipped binary. Likewise, whether OpenSSL loads a validated FIPS provider is the system's configuration, which `FIPS-EVIDENCE-OPENSSL-PROVIDER` asks you to show.
+
+A preset reads the dependency graph. It can't tell whether the program selects the FIPS provider at run time (check `aws_lc_rs::try_fips_mode()`, or `ClientConfig::fips()` and `ServerConfig::fips()`, at startup; for OpenSSL, `EVP_default_properties_is_fips_enabled`), whether a crate it permits is used for a security purpose, or what a C library a `-sys` crate links (libpq, librdkafka, libssh2, libcurl) does inside, with whichever backend it was built on. The lists of providers and libraries can't be complete. With `aws-lc-rs`'s `fips` feature, the non-FIPS `aws-lc-sys` can stay in the graph beside `aws-lc-fips-sys`. Passing is one piece of evidence for an assessment, not a FIPS 140 validation: pair it with a check of the shipped binary. Each preset has a revision, raised whenever its rules change what they check, and the run record names it with the SHA-256 of the catalog, so an assessor can tell exactly which rules a build passed. A new rule can fail a build that passed before, so read the release notes when you update the orb.
+
 ### Keep Evidence for an Assessor
 
-`run_record: true` writes `<report_name>.run-record.json` next to the reports: what ran (the tool's path, version, SHA-512 and how the orb installed it, and the same for auditable2cdx and rust-audit-info when `verify_auditable` and `audit_bin` run them as well, or for the native decoder, `python3` and the decoder's SHA-256), on what (the SHA-256 of the lockfile, the configs, the workspace's `Cargo.toml` files and those of path packages outside it, such as a `path` dependency in a sibling directory or a `[patch]` path, and for `deny`, `licenses` and `sbom` those packages' licence files (`LICENSE*`, `COPYING*` and `license-file`), which the tools read, the advisory database's URL, commit and commit time, and whether its files are exactly that commit's (a `db_path` checkout with local changes isn't), the arguments, which carry the feature set, target and workspace selection; URLs in either lose any credentials, query and fragment), with what result (the outcome, the tool's exit code, counts by check and severity), in which CI job (the CircleCI job or GitHub Actions run) and what it wrote (each report's SHA-256). It follows [`schemas/run-record.v1.json`](schemas/run-record.v1.json). Store it with the release, or attest it to the image or binary it describes with [cosign-orb](https://github.com/juburr/cosign-orb)'s `attest`, so the answer to "what exactly was checked?" doesn't depend on rerunning the job.
+`run_record: true` writes `<report_name>.run-record.json` next to the reports: what ran (the tool's path, version, SHA-512 and how the orb installed it, and the same for auditable2cdx and rust-audit-info when `verify_auditable` and `audit_bin` run them as well, or for the native decoder, `python3` and the decoder's SHA-256), on what (the SHA-256 of the lockfile, the configs, the workspace's `Cargo.toml` files and those of path packages outside it, such as a `path` dependency in a sibling directory or a `[patch]` path, and for `deny`, `licenses` and `sbom` those packages' licence files (`LICENSE*`, `COPYING*` and `license-file`), which the tools read, the advisory database's URL, commit and commit time, and whether its files are exactly that commit's (a `db_path` checkout with local changes isn't), the arguments, which carry the feature set, target and workspace selection; URLs in either lose any credentials, query and fragment; for `tree_forbid`'s `preset`, its revision and tier, the catalog's SHA-256, the rules checked and each waiver with its reason), with what result (the outcome, the tool's exit code, counts by check and severity), in which CI job (the CircleCI job or GitHub Actions run) and what it wrote (each report's SHA-256). It follows [`schemas/run-record.v1.json`](schemas/run-record.v1.json). Store it with the release, or attest it to the image or binary it describes with [cosign-orb](https://github.com/juburr/cosign-orb)'s `attest`, so the answer to "what exactly was checked?" doesn't depend on rerunning the job.
 
 ### Inventory Licences for Legal Review
 
@@ -604,21 +668,26 @@ Runs `cargo vet check`: every third-party crate must be covered by an audit, an 
 
 ### `rust-security/tree_forbid`
 
-Fails when the dependency graph `cargo tree` resolves for a selection holds a forbidden package, or a package with a forbidden feature enabled. Writes `<report_name>.tree.txt` (what cargo tree printed) and `<report_name>.json` (the parsed packages, each violation with the path from the root to it, and the exceptions). A graph cargo tree can't resolve, or output this command can't parse, fails the step even with `report_only`. Needs cargo. See [Guard Boundaries and Exception Premises in the Graph](#guard-boundaries-and-exception-premises-in-the-graph).
+Fails when the dependency graph `cargo tree` resolves for a selection holds a forbidden package, or a package with a forbidden feature enabled, or breaks a rule of the `preset` it names. Writes `<report_name>.tree.txt` (what cargo tree printed) and `<report_name>.json` (the parsed packages, every rule with its status, each violation with the path from the root to it and, for a preset's rule, its reason, fix and client notes, what waivers accepted, what a flagged crate above it covers, what needs evidence from outside the graph, and the exceptions). A graph cargo tree can't resolve, or output this command can't parse, fails the step even with `report_only`. Each report's `verdict` is its own graph's; the step's exit status and the run record's `outcome` and `counts` also count what fails the whole step, such as unused waivers with `unused_waivers: deny` and evidence no waiver records with `unresolved_evidence: deny`, so automation should read those. Needs cargo. See [Guard Boundaries and Exception Premises in the Graph](#guard-boundaries-and-exception-premises-in-the-graph) and [Check a FIPS 140 Build's Cryptography](#check-a-fips-140-builds-cryptography).
 
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `forbidden_packages` | *(empty)* | Crate names that must not be in the graph, separated by commas, spaces or newlines. `*` matches any run of characters and `?` any one, against the whole name. |
 | `forbidden_features` | *(empty)* | Features that must not be enabled, as `crate:feature`, with the same wildcards on both sides, such as `rpc-kit:transport-*-client*`. Every occurrence of the crate counts. |
+| `preset` | *(empty)* | A set of named rules the orb maintains to check as well: `fips-aws-lc` or `fips-openssl`. See [docs/presets.md](docs/presets.md). |
+| `preset_tier` | `standard` | `standard`, or `strict`, which adds the preset's strict rules. |
+| `preset_waivers` | *(empty)* | Violations of the preset's rules to accept, decisions its review rules need, or where the evidence its evidence rules ask for is kept, a line each: `RULE-ID: reason`, or `RULE-ID via PACKAGE[, PACKAGE...]: reason` to accept a package only where every direct dependent is one `via` names and it isn't a root of the graph. Lines starting with `#` are comments; nothing is expanded. |
+| `unresolved_evidence` | `warn` | Evidence a preset's evidence rule asks for that no waiver records: `warn` reports it and passes, `deny` fails the step, as a release gate should. |
+| `unused_waivers` | `warn` | A waiver that accepted nothing: `allow`, `warn` or `deny` (fails the step). With `warn` or `deny`, JUnit has a `<report_name>-waivers` suite with a skipped or failed case for each. |
 | `only_if_reachable`, `only_if_reachable_from` | *(empty)* | Run the check only when the package `only_if_reachable` names is in the graph of `only_if_reachable_from` (or of the selection), with the same features, target and edges. Otherwise the check is skipped, and the JSON report, JUnit and run record (`outcome: skipped`) say so. |
 | `package`, `workspace` | *(empty)*, `false` | The graph's root: a package (`cargo tree -p`, as `name` or `name@version`), every workspace member together (`--workspace`), or the manifest's package. |
 | `features`, `all_features`, `no_default_features` | | The feature set. |
-| `target` | `all` | The target whose dependencies count; `all` covers every one. Empty is the host's. |
+| `target` | `all` | The target whose dependencies count; `all` covers every one. Empty is the host's. With a `preset`, check each delivered target: `all`, or dev-dependencies in `edges`, makes it warn. |
 | `edges` | *(empty)* | The dependency kinds to follow: `all`, `normal`, `build`, `dev`, `no-normal`, `no-build`, `no-dev`, `no-proc-macro`. Defaults to cargo tree's (normal, build and dev). |
 | `locked`, `offline`, `frozen` | `true`, `false`, `false` | As for `deny`, but `locked` defaults to `true`. |
 | `exception` | *(empty)* | The exceptions or boundaries the check guards, such as `RUSTSEC-2023-0071` or `boundary:server`, carried into the JSON report and the run record. |
 | `working_dir`, `manifest_path`, `manifest_paths` | | As for `deny`. With `manifest_paths`, each manifest gets its own reports and an index lists them. |
-| `output_dir`, `report_name`, `junit`, `report_only`, `run_record`, `store_artifacts` | | See [Reports and Evidence](#-reports-and-evidence). `report_name` defaults to `tree-forbid`. JUnit has a test case per pattern. |
+| `output_dir`, `report_name`, `junit`, `report_only`, `run_record`, `store_artifacts` | | See [Reports and Evidence](#-reports-and-evidence). `report_name` defaults to `tree-forbid`. JUnit has a test case per pattern and per preset rule; a waived rule, one that doesn't apply, or one that only asks for evidence is skipped with the reason (evidence fails instead with `unresolved_evidence: deny`). |
 
 ### `rust-security/tree_expect`
 
@@ -730,7 +799,7 @@ The actions are composite actions in [`actions/`](actions), next to the orb's so
 | JUnit XML | `audit`, `audit_bin`, `deny`, `vet`: one test case per finding, so the Tests tab lists each advisory with its crate (for `deny`, an ignore in `deny.toml` that matched nothing by its advisory ID, or its crate for a yanked crate). Errors fail; warnings that don't fail the step are skipped, and a clean run has one passing case. `verify_auditable`: one test case per binary. |
 | CycloneDX | `sbom`, and `verify_auditable` with `cyclonedx` |
 | Licence inventory | `licenses` (JSON and TSV) |
-| Dependency graph | `tree_forbid` and `tree_expect`: what `cargo tree` printed (`.tree.txt`, and `.graph.txt` or `.reachability.txt`), and a JSON report of the parsed packages and the verdict |
+| Dependency graph | `tree_forbid` and `tree_expect`: what `cargo tree` printed (`.tree.txt`, and `.graph.txt` or `.reachability.txt`), and a JSON report of the parsed packages and the verdict; for `tree_forbid` with a `preset`, every rule's status, each violation's reason, fix and client notes, what waivers accepted, and what is covered by a forbidden crate above it |
 | Run record | every reporting command except `fetch_advisory_db` and `store_reports`, with `run_record` (see [Keep Evidence for an Assessor](#keep-evidence-for-an-assessor)) |
 
 ## 🔒 Secure by Design
@@ -830,6 +899,8 @@ Hosts you configure, contacted only by the commands that take them:
 - **`summarize`** (a Markdown table of findings for a PR comment): the JSON, SARIF and JUnit reports carry the same information for now.
 - **A signed advisory database bundle**: `fetch_advisory_db`'s `archive`, with its commit in every run record, is the shareable snapshot; sign or attest it with [cosign-orb](https://github.com/juburr/cosign-orb) (`sign_blob`) to share one vetted copy across an organization.
 - **Installing for another architecture** (an `arch: amd64 | arm64` override on the install commands, for copying a verified tool into a multi-arch image build): the architecture, the smoke test that runs the installed binary and the cache key all come from the executor, in install code every juburr orb shares, so the change belongs there, made once for the whole family. Until then, install on an executor of the image's architecture (an [Arm resource class](https://circleci.com/docs/using-arm/) for arm64).
+- **Rule catalogs of your own** in the presets' format, with IDs, reasons and fixes: the orb adds no policy format for you to maintain. Your own rules go in `forbidden_packages` and `forbidden_features`, or `deny.toml`'s `[bans]`, whose `reason` field cargo-deny reports.
+- **Presets for other modules**, such as BoringSSL's FIPS module (BoringCrypto) or wolfSSL's: the catalog takes one preset per module, and each needs the same research into which crates and features build the validated module.
 - **macOS executors**.
 
 ## 🤝 Contributing

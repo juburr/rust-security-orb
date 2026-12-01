@@ -22,12 +22,14 @@ RS_TREE_FORMAT=$'{p}\t{f}'
 # jq functions over cargo tree's output, given $cwd, the working directory:
 # - tree_lines: the lines cargo tree --prefix depth printed, as strings, to
 #   {depth, name, version, kind, source, proc_macro, features, repeat, key,
-#   label, path}. kind is registry (crates.io or another registry), path or
+#   label, path, parent}. kind is registry (crates.io or another registry), path or
 #   git; a path source is relative to $cwd when it is inside it. key is how
 #   expected nodes are written: name@version, path:name@version or
 #   git:name@version. path is the labels ("name vVERSION") from the root of
-#   the line's tree down to it. A blank line separates two trees (one per
-#   workspace member). A line that doesn't parse is an error.
+#   the line's tree down to it, and parent the key of the package above it
+#   (null for a root): a label can't tell two sources of one crate version
+#   apart. A blank line separates two trees (one per workspace member). A
+#   line that doesn't parse is an error.
 # - spec_match($spec): whether a line is the package a cargo package spec,
 #   name or name@version (a version can leave out its last parts), names.
 # - glob_match($glob): whether a string matches a pattern where * matches any
@@ -53,12 +55,13 @@ RS_TREE_JQ='
         | .key = (if .kind == "registry" then "" else .kind + ":" end) + .name + "@" + .version
         | .label = "\(.name) v\(.version)";
     def tree_lines($cwd):
-        reduce .[] as $text ({stack: [], lines: []};
-            if $text == "" then .stack = []
+        reduce .[] as $text ({stack: [], keys: [], lines: []};
+            if $text == "" then .stack = [] | .keys = []
             else ($text | tree_line($cwd)) as $line
                 | if $line.depth > (.stack | length) then error("cargo tree printed a line below no parent: \($text)") else . end
                 | .stack = (.stack[:$line.depth] + [$line.label])
-                | .lines += [$line + {path: .stack}]
+                | .keys = (.keys[:$line.depth] + [$line.key])
+                | .lines += [$line + {path: .stack, parent: (if $line.depth == 0 then null else .keys[$line.depth - 1] end)}]
             end)
         | .lines;
     def spec_match($spec): ($spec | split("@")) as $s
@@ -67,7 +70,7 @@ RS_TREE_JQ='
             elif (. >= 33 and . <= 47) or (. >= 58 and . <= 64) or (. >= 91 and . <= 96) or (. >= 123 and . <= 126) then "\\" + ([.] | implode)
             else [.] | implode end) | join("")) + "$";
     def glob_match($glob): test($glob | glob_re);
-    def nodes: group_by(.key) | map(.[0] + {features: (map(.features) | unique)} | del(.depth, .repeat, .path));
+    def nodes: group_by(.key) | map(.[0] + {features: (map(.features) | unique)} | del(.depth, .repeat, .path, .parent));
 '
 
 # rs_tree_spec PARAMETER VALUE: stops the step unless VALUE is a package spec

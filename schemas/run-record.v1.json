@@ -17,7 +17,7 @@
       "enum": ["audit", "audit_bin", "deny", "licenses", "verify_auditable", "sbom", "vet", "tree_forbid", "tree_expect"]
     },
     "outcome": {
-      "description": "passed: no findings. findings: findings failed the step. findings-reported: findings, passed because report_only is true. skipped: the check's precondition (tree_forbid's only_if_reachable) didn't hold, so nothing was checked, and the step passed. error: the tool did not complete, so there is no verdict, and the step failed.",
+      "description": "passed: nothing failed the step. For tree_forbid, that can still leave evidence from outside the graph to show (counts.evidence), unless unresolved_evidence is deny; a release gate should set it, or fail on counts.evidence above 0. findings: findings failed the step (for tree_forbid, a preset waiver that accepted nothing counts when unused_waivers is deny, and evidence no waiver records when unresolved_evidence is deny). findings-reported: findings, passed because report_only is true. skipped: the check's precondition (tree_forbid's only_if_reachable) didn't hold, so nothing was checked, and the step passed. error: the tool did not complete, so there is no verdict, and the step failed.",
       "enum": ["passed", "findings", "findings-reported", "skipped", "error"]
     },
     "exit_code": {
@@ -103,6 +103,33 @@
       "description": "The exceptions or boundaries the check is a premise of, as tree_forbid's and tree_expect's exception parameter names them, such as RUSTSEC-2023-0071 or licence:MPL-2.0; only those commands write it.",
       "type": "array",
       "items": { "type": "string" }
+    },
+    "preset": {
+      "description": "The preset tree_forbid checked, with its preset parameter: its name and title, the tier checked (standard, or strict, which includes the standard rules), its revision (raised whenever the preset's rules change what they check), the SHA-256 of the orb's tree_presets.json that defined it, where its rules are documented, the IDs of the rules checked, and the waivers given in preset_waivers, each with whether it accepted a violation (null when no graph was checked). Only tree_forbid writes it, and only with a preset.",
+      "type": "object",
+      "required": ["name", "tier", "revision", "catalog_sha256", "rules", "waivers"],
+      "properties": {
+        "name": { "type": "string" },
+        "title": { "type": "string" },
+        "tier": { "enum": ["standard", "strict"] },
+        "revision": { "type": "integer", "minimum": 1 },
+        "catalog_sha256": { "$ref": "#/$defs/sha256" },
+        "docs": { "type": ["string", "null"] },
+        "rules": { "type": "array", "items": { "type": "string" } },
+        "waivers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule", "via", "reason", "used"],
+            "properties": {
+              "rule": { "type": "string" },
+              "via": { "description": "The packages that may depend on a waived package directly; null when the waiver accepts every violation of its rule.", "type": ["array", "null"], "items": { "type": "string" } },
+              "reason": { "type": "string" },
+              "used": { "type": ["boolean", "null"] }
+            }
+          }
+        }
+      }
     },
     "counts": {
       "description": "The command's own summary of what it found, such as vulnerabilities and denied warnings for audit, or errors and warnings per check for deny. null when the tool did not complete.",

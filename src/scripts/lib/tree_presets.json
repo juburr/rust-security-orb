@@ -1,0 +1,2051 @@
+{
+  "format": 1,
+  "docs": "https://github.com/juburr/rust-security-orb/blob/main/docs/presets.md",
+  "presets": {
+    "fips-aws-lc": {
+      "title": "FIPS 140 dependency hygiene, AWS-LC",
+      "summary": "Dependency hygiene for builds whose cryptography comes from AWS-LC's FIPS module, through aws-lc-rs with its fips feature, usually as rustls's crypto provider. The standard tier forbids other cryptographic libraries and rustls providers, requires the FIPS builds of aws-lc-rs and rustls, flags well-known clients that authenticate, sign or encrypt with pure-Rust code, and lists the evidence the graph can't give. The strict tier also forbids pure-Rust cryptographic primitives and random number sources.",
+      "caveats": [
+        "A dependency graph shows what is linked, not how it is used: it can't tell whether the program selects the FIPS provider at run time, or whether a crate it permits is used for a security purpose. Check aws_lc_rs::try_fips_mode() and ClientConfig::fips() or ServerConfig::fips() at startup.",
+        "A certificate covers one exact module version, built as its security policy says, such as AWS-LC FIPS 4.0.0 (#5596). Which module the build links is decided when it is built, not by the graph: FIPS-EVIDENCE-AWS-LC-MODULE says what to show.",
+        "With aws-lc-rs's fips feature, aws-lc-sys (AWS-LC's non-FIPS build) can stay in the graph beside aws-lc-fips-sys, so this preset doesn't forbid it. Inspect the shipped binary to confirm which module it links.",
+        "C libraries that -sys crates link, such as libpq, librdkafka, libssh2 and libcurl, do their own cryptography with whatever backend they were built with: the graph shows only their -sys crates and features.",
+        "The preset names the rustls providers and cryptographic libraries it knows; the lists can't be complete. An unlisted rustls provider is caught at run time by ClientConfig::fips(), and an unlisted library not at all.",
+        "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features."
+      ],
+      "revision": 1,
+      "rules_sha256": "e0051696761107535ba8d25c764580f86b3c5e3241cb8594dd80f06ab843da5d"
+    },
+    "fips-openssl": {
+      "title": "FIPS 140 dependency hygiene, OpenSSL",
+      "summary": "Dependency hygiene for builds that use the system's OpenSSL with its FIPS provider, through the openssl crate, native-tls (which uses OpenSSL on Linux) or rustls with the rustls-openssl provider. The standard tier forbids other cryptographic libraries and rustls providers and an OpenSSL compiled into the build, requires an OpenSSL provider wherever rustls is linked, flags well-known clients that authenticate, sign or encrypt with pure-Rust code, and lists the evidence the graph can't give. The strict tier also forbids pure-Rust cryptographic primitives and random number sources.",
+      "caveats": [
+        "Whether OpenSSL loads a validated FIPS provider is decided when the system is installed and the program runs, which no dependency graph shows: FIPS-EVIDENCE-OPENSSL-PROVIDER says what to show.",
+        "native-tls uses OpenSSL on Linux, but the platform's own TLS library on Windows and Apple platforms. With target all, those targets' dependencies are in the graph too; this preset doesn't judge them.",
+        "C libraries that -sys crates link, such as libpq, librdkafka, libssh2 and libcurl, do their cryptography with whatever backend they were built with, often but not always the system's OpenSSL (libcurl and libssh2 support others): check the built library's linkage.",
+        "The preset names the rustls providers and cryptographic libraries it knows; the lists can't be complete. An unlisted rustls provider is caught at run time by ClientConfig::fips(), and an unlisted library not at all.",
+        "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features."
+      ],
+      "revision": 1,
+      "rules_sha256": "52a5bc6e28a1ed56c24627a2d719027d6c80afb314cf8ddc2166e755573033aa"
+    }
+  },
+  "rules": [
+    {
+      "id": "FIPS-BACKEND-RING",
+      "title": "ring",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "ring"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "ring implements its own cryptography and has no FIPS 140 validation.",
+      "remedy": {
+        "fips-aws-lc": "Switch the crate that depends on ring to its aws-lc-rs backend: the notes below cover common clients, and cargo tree -e features -i ring shows which feature brings it in. Then enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one rustls 0.23 for the whole graph, so every crate that uses it gets the FIPS build.",
+        "fips-openssl": "Switch the crate that depends on ring to OpenSSL: its native-tls or openssl feature, or a rustls provider built on OpenSSL. The notes below cover common clients, and cargo tree -e features -i ring shows which feature brings it in."
+      },
+      "references": [
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs"
+      ],
+      "notes": [
+        {
+          "via": [
+            "rustls",
+            "tokio-rustls",
+            "hyper-rustls",
+            "rustls-webpki"
+          ],
+          "text": "Something enables the ring feature of rustls, tokio-rustls, hyper-rustls or rustls-webpki; cargo tree -e features -i ring shows which crate does."
+        },
+        {
+          "via": [
+            "reqwest"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "reqwest 0.12's rustls-tls features use ring: switch to rustls-tls-native-roots-no-provider (or -webpki-roots-no-provider) and enable rustls's fips feature, or update to reqwest 0.13, whose rustls feature uses aws-lc-rs."
+        },
+        {
+          "via": [
+            "reqwest"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "reqwest 0.12's rustls-tls features use ring: use its native-tls feature instead, with default features off."
+        },
+        {
+          "via": [
+            "sqlx",
+            "sqlx-core"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "sqlx's tls-rustls feature means tls-rustls-ring: use tls-rustls-aws-lc-rs instead."
+        },
+        {
+          "via": [
+            "sqlx",
+            "sqlx-core"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "sqlx's tls-rustls feature means tls-rustls-ring: use tls-native-tls instead."
+        },
+        {
+          "via": [
+            "ureq"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "ureq 3's rustls feature uses ring: use rustls-no-provider, enable rustls's fips feature, and pass ureq the FIPS provider."
+        },
+        {
+          "via": [
+            "ureq"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "ureq 3's rustls feature uses ring: use its native-tls feature instead."
+        },
+        {
+          "via": [
+            "quinn",
+            "quinn-proto"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "quinn's default features use ring: turn them off and enable rustls-aws-lc-rs-fips."
+        },
+        {
+          "via": [
+            "kube",
+            "kube-client"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "kube's default features include ring: turn them off and enable client, rustls-tls and aws-lc-rs."
+        },
+        {
+          "via": [
+            "kube",
+            "kube-client"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "kube's default features include ring: turn them off and enable client and openssl-tls."
+        },
+        {
+          "via": [
+            "mongodb"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "mongodb's rustls-tls feature uses ring: use rustls-tls-aws-lc instead (with default features off)."
+        },
+        {
+          "via": [
+            "mongodb"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "mongodb's rustls-tls feature uses ring: use openssl-tls instead (with default features off)."
+        },
+        {
+          "via": [
+            "async-nats"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "async-nats's default features use ring: turn them off and enable fips with the features you use (jetstream, kv, service and so on)."
+        },
+        {
+          "via": [
+            "async-nats"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "async-nats builds its TLS on rustls with ring or aws-lc-rs only, so it can't use OpenSSL's FIPS provider."
+        },
+        {
+          "via": [
+            "rcgen"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "rcgen's default features use ring: turn them off and enable fips (with pem if you use it)."
+        },
+        {
+          "via": [
+            "rumqttc"
+          ],
+          "text": "rumqttc 0.25 depends on rustls-webpki 0.102 with its ring feature whatever rumqttc's own features are, so no configuration of it removes ring."
+        },
+        {
+          "via": [
+            "elasticsearch"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "elasticsearch's rustls-tls feature uses reqwest 0.12's ring backend and has no aws-lc-rs option."
+        },
+        {
+          "via": [
+            "elasticsearch"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "elasticsearch's rustls-tls feature uses ring: use its default native-tls feature instead."
+        },
+        {
+          "via": [
+            "openai-api-rs"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "openai-api-rs's rustls feature uses ring (through reqwest 0.12 and tokio-tungstenite), and its default uses native-tls: neither is AWS-LC. async-openai uses reqwest 0.13's aws-lc-rs."
+        },
+        {
+          "via": [
+            "openai-api-rs"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "openai-api-rs's rustls feature uses ring: use its default-tls feature (native-tls) instead."
+        },
+        {
+          "via": [
+            "oauth2",
+            "openidconnect"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "oauth2's rustls-tls feature uses reqwest 0.12's ring backend: turn off its default features and give it a reqwest client you built with the FIPS provider."
+        },
+        {
+          "via": [
+            "oauth2",
+            "openidconnect"
+          ],
+          "presets": [
+            "fips-openssl"
+          ],
+          "text": "oauth2's rustls-tls feature uses ring: use its native-tls feature instead."
+        },
+        {
+          "via": [
+            "aws-smithy-http-client",
+            "aws-smithy-runtime",
+            "aws-config"
+          ],
+          "text": "The AWS SDK's default rustls feature builds its legacy client on rustls 0.21 and ring. Turn off the SDK crates' default features, enable default-https-client and rt-tokio, add aws-smithy-http-client with rustls-aws-lc-fips, and build the HTTP client with tls::Provider::rustls(CryptoMode::AwsLcFips)."
+        },
+        {
+          "via": [
+            "octocrab"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "octocrab's default features include rustls-ring: turn them off and enable rustls and rustls-aws-lc-rs."
+        },
+        {
+          "via": [
+            "rocket"
+          ],
+          "text": "rocket's tls feature uses ring; put TLS in front of it (a FIPS-built proxy or load balancer) instead."
+        },
+        {
+          "via": [
+            "poem"
+          ],
+          "text": "poem's acme features use ring and rcgen's ring backend."
+        },
+        {
+          "via": [
+            "instant-acme",
+            "rustls-acme"
+          ],
+          "presets": [
+            "fips-aws-lc"
+          ],
+          "text": "Use the crate's aws-lc-rs (or fips) feature instead of ring, with default features off."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "ring@0.17.14",
+          "rustls@0.23.46",
+          "reqwest@0.12.28",
+          "reqwest@0.13.5",
+          "sqlx@0.9.1",
+          "ureq@3.5.2",
+          "quinn@0.11.12",
+          "kube@5.2.0",
+          "mongodb@3.10.2",
+          "async-nats@0.53.0",
+          "rcgen@0.14.10",
+          "rumqttc@0.25.1",
+          "elasticsearch@9.1.0-alpha.1",
+          "openai-api-rs@10.0.2",
+          "oauth2@5.0.0",
+          "aws-smithy-http-client@1.5.3",
+          "octocrab@0.54.9",
+          "rocket@0.6.0-rc.1",
+          "poem@3.1.12",
+          "instant-acme@0.8.5",
+          "rustls-acme@0.15.4"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BACKEND-BORINGSSL",
+      "title": "BoringSSL",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "boring",
+        "boring-sys",
+        "tokio-boring",
+        "hyper-boring"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "BoringSSL is a second cryptographic library beside the module this preset selects, and the boring crate's fips feature builds BoringSSL's FIPS update stream, not a validated module.",
+      "remedy": "Use the TLS and cryptography of the selected module instead of the crate that pulls BoringSSL in.",
+      "references": [
+        "https://docs.rs/boring/latest/boring/",
+        "https://boringssl.googlesource.com/boringssl/+/HEAD/crypto/fipsmodule/FIPS.md"
+      ],
+      "notes": [
+        {
+          "via": [
+            "jwt-simple"
+          ],
+          "text": "jwt-simple uses BoringSSL and pure-Rust crates for its algorithms (see FIPS-AUTH-JWT-SIMPLE)."
+        },
+        {
+          "via": [
+            "lettre"
+          ],
+          "text": "lettre's boring-tls features use BoringSSL: use tokio1-rustls with fips (fips-aws-lc) or tokio1-native-tls (fips-openssl)."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "boring@5.6.1",
+          "boring-sys@5.6.1",
+          "hyper-boring@5.6.1",
+          "jwt-simple@0.12.17",
+          "lettre@0.11.24"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BACKEND-OPENSSL",
+      "title": "OpenSSL",
+      "presets": [
+        "fips-aws-lc"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "openssl",
+        "openssl-sys"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "OpenSSL is a second cryptographic library beside AWS-LC: with this preset, cryptography comes from AWS-LC's FIPS module only.",
+      "remedy": "Switch the crate that depends on OpenSSL to its rustls (aws-lc-rs) feature. If OpenSSL's FIPS provider is the module you rely on, use the fips-openssl preset instead.",
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "postgres-openssl"
+          ],
+          "text": "Use tokio-postgres-rustls with its aws-lc-rs feature instead of postgres-openssl."
+        },
+        {
+          "via": [
+            "rdkafka",
+            "rdkafka-sys"
+          ],
+          "text": "librdkafka's ssl feature links OpenSSL, and has no AWS-LC option."
+        },
+        {
+          "via": [
+            "ssh2",
+            "libssh2-sys"
+          ],
+          "text": "libssh2-sys builds libssh2 on OpenSSL here: libssh2 does its SSH cryptography with it."
+        },
+        {
+          "via": [
+            "pq-sys",
+            "pq-src",
+            "diesel"
+          ],
+          "text": "libpq (diesel's postgres backend) does its TLS and SCRAM with OpenSSL."
+        },
+        {
+          "via": [
+            "mysqlclient-sys",
+            "mysqlclient-src"
+          ],
+          "text": "libmysqlclient (diesel's mysql backend) does its TLS with OpenSSL."
+        },
+        {
+          "via": [
+            "curl",
+            "curl-sys",
+            "isahc"
+          ],
+          "text": "curl-sys's default ssl feature builds libcurl on OpenSSL; its rustls feature builds it on rustls-ffi instead, or use a rustls-based HTTP client."
+        },
+        {
+          "via": [
+            "rustls-openssl"
+          ],
+          "text": "rustls-openssl is the rustls provider for fips-openssl, not this preset."
+        },
+        {
+          "via": [
+            "actix-web",
+            "actix-tls",
+            "actix-http"
+          ],
+          "text": "actix-web's openssl feature: use rustls-0_23 instead, with rustls's fips feature."
+        },
+        {
+          "via": [
+            "axum-server",
+            "poem",
+            "warp"
+          ],
+          "text": "Use the framework's rustls feature instead of openssl, with rustls's fips feature."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "openssl@0.10.82",
+          "openssl-sys@0.9.118",
+          "postgres-openssl@0.5.3",
+          "rdkafka@0.40.0",
+          "libssh2-sys@0.3.4",
+          "diesel@2.4.0",
+          "curl-sys@0.4.91+curl-8.22.0",
+          "rustls-openssl@0.4.2",
+          "actix-web@4.20.0",
+          "axum-server@0.9.2"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BACKEND-NATIVE-TLS",
+      "title": "native-tls",
+      "presets": [
+        "fips-aws-lc"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "native-tls"
+      ],
+      "covers": [
+        "FIPS-BACKEND-OPENSSL",
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "native-tls uses the platform's TLS library, which is OpenSSL on Linux, not AWS-LC. The OpenSSL it brings in is covered by this rule.",
+      "remedy": "Switch the crate that depends on native-tls to its rustls feature, and enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one rustls 0.23 for the whole graph, so every crate that uses it gets the FIPS build.",
+      "references": [
+        "https://docs.rs/native-tls/latest/native_tls/"
+      ],
+      "notes": [
+        {
+          "via": [
+            "reqwest",
+            "hyper-tls"
+          ],
+          "text": "reqwest: use its rustls feature (0.13, aws-lc-rs) or rustls-tls-*-no-provider (0.12), not native-tls."
+        },
+        {
+          "via": [
+            "opensearch"
+          ],
+          "text": "opensearch's default feature is native-tls: turn off default features and enable rustls-tls."
+        },
+        {
+          "via": [
+            "lettre"
+          ],
+          "text": "lettre's default features use native-tls: turn them off and enable tokio1-rustls and fips (with smtp-transport, builder and the others you use)."
+        },
+        {
+          "via": [
+            "ldap3"
+          ],
+          "text": "ldap3's default tls feature is native-tls: turn off default features and enable tls-rustls-aws-lc-rs."
+        },
+        {
+          "via": [
+            "tiberius"
+          ],
+          "text": "tiberius's default features use native-tls: turn them off and enable rustls (with tds80 and the others you use)."
+        },
+        {
+          "via": [
+            "sentry"
+          ],
+          "text": "sentry's transport feature uses native-tls: turn off default features and enable rustls with the others you use."
+        },
+        {
+          "via": [
+            "postgres-native-tls"
+          ],
+          "text": "Use tokio-postgres-rustls with its aws-lc-rs feature instead of postgres-native-tls."
+        },
+        {
+          "via": [
+            "redis"
+          ],
+          "text": "redis: use tokio-rustls-comp (or tls-rustls) instead of the native-tls features."
+        },
+        {
+          "via": [
+            "lapin",
+            "amq-protocol",
+            "amq-protocol-tcp",
+            "tcp-stream"
+          ],
+          "text": "lapin: use its rustls feature instead of native-tls."
+        },
+        {
+          "via": [
+            "sqlx",
+            "sqlx-core"
+          ],
+          "text": "sqlx: use tls-rustls-aws-lc-rs instead of tls-native-tls."
+        },
+        {
+          "via": [
+            "openai-api-rs"
+          ],
+          "text": "openai-api-rs's default is native-tls and its rustls feature is ring: neither is AWS-LC. async-openai uses reqwest 0.13's aws-lc-rs."
+        },
+        {
+          "via": [
+            "oauth2",
+            "openidconnect"
+          ],
+          "text": "oauth2: turn off its default features and give it a reqwest client you built with the FIPS provider."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "native-tls@0.2.18",
+          "reqwest@0.13.5",
+          "opensearch@2.4.0",
+          "lettre@0.11.24",
+          "ldap3@0.12.1",
+          "tiberius@0.13.0",
+          "sentry@0.49.6",
+          "postgres-native-tls@0.5.3",
+          "redis@1.8.3",
+          "lapin@4.13.0",
+          "sqlx@0.9.1",
+          "openai-api-rs@10.0.2",
+          "oauth2@5.0.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BACKEND-AWS-LC",
+      "title": "AWS-LC",
+      "presets": [
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "aws-lc-rs",
+        "aws-lc-sys",
+        "aws-lc-fips-sys"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "AWS-LC is a second cryptographic library beside OpenSSL: with this preset, cryptography comes from OpenSSL's FIPS provider only.",
+      "remedy": "Turn off the aws-lc-rs backend of the crate that pulls it in, usually by turning off its default features and enabling its native-tls or openssl feature. If AWS-LC's FIPS module is the module you rely on, use the fips-aws-lc preset instead.",
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "reqwest"
+          ],
+          "text": "reqwest 0.13's default rustls feature uses aws-lc-rs: turn off default features and enable native-tls."
+        },
+        {
+          "via": [
+            "rustls",
+            "tokio-rustls",
+            "hyper-rustls"
+          ],
+          "text": "rustls's default features select aws-lc-rs: whatever depends on rustls needs default-features = false, and a provider built on OpenSSL (see FIPS-BUILD-RUSTLS-OPENSSL-PROVIDER)."
+        },
+        {
+          "via": [
+            "s2n-tls",
+            "s2n-tls-sys"
+          ],
+          "text": "s2n-tls builds on AWS-LC."
+        },
+        {
+          "via": [
+            "tonic"
+          ],
+          "text": "tonic's TLS is rustls with ring or aws-lc-rs: enable tls-native-roots without tls-aws-lc, and install a provider built on OpenSSL."
+        },
+        {
+          "via": [
+            "jsonwebtoken"
+          ],
+          "text": "jsonwebtoken's aws_lc_rs feature: jsonwebtoken has no OpenSSL backend."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "aws-lc-rs@1.19.0",
+          "aws-lc-sys@0.47.0",
+          "aws-lc-fips-sys@0.14.4",
+          "reqwest@0.13.5",
+          "s2n-tls@0.3.48",
+          "tonic@0.14.9",
+          "jsonwebtoken@12.0.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BACKEND-RUSTLS-PROVIDERS",
+      "title": "Other rustls crypto providers",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "rustls-rustcrypto",
+        "rustls-graviola",
+        "rustls-symcrypt",
+        "rustls-cng-crypto",
+        "rustls-mbedcrypto-provider",
+        "rustls-mbedpki-provider",
+        "boring-rustls-provider",
+        "botan-crypto-provider",
+        "rustls-pure",
+        "rustls-scytale",
+        "rustls-wolfcrypt-provider",
+        "rustls-ccm"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "A rustls crypto provider, or an extension of one, other than the selected module's: rustls does its cryptography with whichever provider the program installs, and an extension such as rustls-ccm (AES-CCM cipher suites from RustCrypto) or rustls-mbedpki-provider (certificate verification with Mbed TLS) adds cryptography outside the module to it. The rule matches by package name, so a provider taken from git, such as rustls-wolfcrypt-provider, counts too.",
+      "remedy": {
+        "fips-aws-lc": "Use rustls's own aws-lc-rs provider with its fips feature, and check ClientConfig::fips() and ServerConfig::fips() at startup.",
+        "fips-openssl": "Use rustls-openssl as the provider, and check ClientConfig::fips() and ServerConfig::fips() at startup."
+      },
+      "references": [
+        "https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html",
+        "https://github.com/rustls/rustls/blob/e3da06188ffb6fdb7eb19304da9e28b20f844c3f/PROVIDERS.md"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "rustls-rustcrypto@0.1.0-pre.0",
+          "rustls-graviola@0.4.0",
+          "rustls-symcrypt@0.2.3",
+          "rustls-cng-crypto@0.1.2",
+          "rustls-mbedcrypto-provider@0.1.2",
+          "rustls-mbedpki-provider@0.2.1",
+          "boring-rustls-provider@5.0.1",
+          "botan-crypto-provider@1.1.0",
+          "rustls-pure@0.15.5",
+          "rustls-scytale@0.11.0-dev.3",
+          "rustls-wolfcrypt-provider@0.1.0",
+          "rustls-ccm@0.2.1"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BACKEND-LIBSODIUM",
+      "title": "libsodium",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "sodiumoxide",
+        "libsodium-sys",
+        "libsodium-sys-stable",
+        "dryoc"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "libsodium (and dryoc, its pure-Rust port) has no FIPS 140 validation, and most of its algorithms (XSalsa20, ChaCha20-Poly1305, X25519 sealed boxes, Argon2) aren't FIPS-approved.",
+      "remedy": "Use FIPS-approved algorithms, such as AES-GCM and ECDH on P-256, from the selected module.",
+      "references": [
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "sodiumoxide@0.2.7",
+          "libsodium-sys@0.2.7",
+          "libsodium-sys-stable@1.24.6",
+          "dryoc@2.0.1"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BACKEND-OTHER",
+      "title": "Other cryptographic libraries",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "orion",
+        "mbedtls",
+        "mbedtls-sys-auto",
+        "botan",
+        "botan-sys",
+        "wolfssl",
+        "wolfssl-sys",
+        "wolfssl-wolfcrypt",
+        "wolfcrypt",
+        "wolfcrypt-rs",
+        "wolfcrypt-sys",
+        "nettle",
+        "nettle-sys",
+        "oqs",
+        "oqs-sys",
+        "cryptoxide",
+        "libcrux",
+        "libcrux-*",
+        "scytale",
+        "rust-crypto"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "A cryptographic library other than the selected module: orion, Mbed TLS, Botan, wolfSSL and its wolfCrypt bindings, Nettle, liboqs, cryptoxide, libcrux, scytale, or the unmaintained rust-crypto. None is the module this preset selects, and orion, Mbed TLS, liboqs, cryptoxide, libcrux, scytale and rust-crypto have no FIPS 140 validation at all.",
+      "remedy": "Use the equivalent operations of the selected module.",
+      "references": [
+        "https://mbed-tls.readthedocs.io/en/latest/kb/generic/is-mbedtls-fips-certified/",
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs"
+      ],
+      "notes": [
+        {
+          "via": [
+            "sequoia-openpgp"
+          ],
+          "text": "Sequoia's default crypto-nettle backend uses Nettle (see FIPS-PROTOCOL-OPENPGP-SEQUOIA)."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "orion@0.18.1",
+          "mbedtls@0.13.6",
+          "mbedtls-sys-auto@2.28.15",
+          "botan@0.14.1",
+          "botan-sys@1.20261104.0",
+          "wolfssl@8.2.0",
+          "wolfssl-sys@5.3.0",
+          "nettle@7.5.0",
+          "nettle-sys@3.0.0",
+          "oqs@0.11.0",
+          "oqs-sys@0.11.0+liboqs-0.13.0",
+          "cryptoxide@0.6.8",
+          "libcrux@0.0.7",
+          "libcrux-ml-kem@0.0.12",
+          "rust-crypto@0.2.36",
+          "wolfssl-wolfcrypt@3.0.0",
+          "wolfcrypt@0.3.0",
+          "wolfcrypt-rs@0.3.0",
+          "wolfcrypt-sys@0.3.0",
+          "scytale@0.11.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BUILD-AWS-LC-RS",
+      "title": "aws-lc-rs without fips",
+      "presets": [
+        "fips-aws-lc"
+      ],
+      "tier": "standard",
+      "effect": "require",
+      "features": [
+        "aws-lc-rs:fips"
+      ],
+      "reason": "aws-lc-rs is built without its fips feature, so it uses aws-lc-sys, AWS-LC's non-FIPS build.",
+      "remedy": "Enable aws-lc-rs's fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one aws-lc-rs for the whole graph, so every crate that uses it gets the FIPS build. The FIPS build needs CMake, Go and a C compiler. Check aws_lc_rs::try_fips_mode() at startup.",
+      "references": [
+        "https://docs.rs/aws-lc-rs/latest/aws_lc_rs/",
+        "https://docs.rs/aws-lc-rs/latest/aws_lc_rs/fn.try_fips_mode.html",
+        "https://aws.github.io/aws-lc-rs/requirements/linux.html"
+      ],
+      "notes": [
+        {
+          "via": [
+            "reqwest"
+          ],
+          "text": "reqwest 0.13's rustls feature enables aws-lc-rs without fips; enabling the fips features of aws-lc-rs and rustls elsewhere in the build makes it the FIPS build."
+        },
+        {
+          "via": [
+            "hyper-rustls",
+            "tokio-rustls",
+            "lettre",
+            "rcgen",
+            "instant-acme",
+            "async-nats"
+          ],
+          "text": "This crate has a fips feature of its own, which enables the FIPS builds it uses."
+        },
+        {
+          "via": [
+            "quinn",
+            "quinn-proto"
+          ],
+          "text": "quinn: use rustls-aws-lc-rs-fips instead of rustls-aws-lc-rs."
+        },
+        {
+          "via": [
+            "aws-smithy-http-client"
+          ],
+          "text": "aws-smithy-http-client: use rustls-aws-lc-fips instead of rustls-aws-lc."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "aws-lc-rs@1.19.0",
+          "aws-lc-rs@1.17.4",
+          "hyper-rustls@0.27.10",
+          "tokio-rustls@0.26.6",
+          "lettre@0.11.24",
+          "rcgen@0.14.10",
+          "instant-acme@0.8.5",
+          "async-nats@0.53.0",
+          "quinn@0.11.12",
+          "aws-smithy-http-client@1.5.3"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BUILD-RUSTLS",
+      "title": "rustls without fips",
+      "presets": [
+        "fips-aws-lc"
+      ],
+      "tier": "standard",
+      "effect": "require",
+      "features": [
+        "rustls:fips"
+      ],
+      "reason": "rustls is built without its fips feature, so its default provider isn't restricted to FIPS-approved algorithms, and the version may have no fips feature at all (rustls before 0.22, which only uses ring).",
+      "remedy": "Turn off rustls's default features and enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one rustls 0.23 for the whole graph, so every crate that uses it gets the FIPS build (rustls = { version = \"0.23\", default-features = false, features = [\"fips\", \"std\", \"tls12\"] }). Check ClientConfig::fips() and ServerConfig::fips() at startup. A rustls older than 0.23 comes from a crate that needs updating.",
+      "references": [
+        "https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html"
+      ],
+      "notes": [
+        {
+          "via": [
+            "redis"
+          ],
+          "text": "redis's rustls features choose no provider: with rustls's fips feature on, rustls uses the FIPS one."
+        },
+        {
+          "via": [
+            "aws-smithy-http-client",
+            "aws-smithy-runtime"
+          ],
+          "text": "rustls 0.21 here is the AWS SDK's legacy client: turn off the SDK crates' default features (see the note on FIPS-BACKEND-RING)."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "rustls@0.23.46",
+          "rustls@0.23.43",
+          "redis@1.8.3",
+          "aws-smithy-http-client@1.5.3"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-EVIDENCE-AWS-LC-MODULE",
+      "title": "Which AWS-LC module the build links",
+      "presets": [
+        "fips-aws-lc"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "evidence",
+      "packages": [
+        "aws-lc-fips-sys"
+      ],
+      "reason": "The graph shows that aws-lc-fips-sys builds or links an AWS-LC FIPS module, not which one. It builds its bundled source (AWS-LC FIPS 4.2.0 in aws-lc-fips-sys 0.14.4, 3.6.0 in 0.13.17) unless it is pointed at a separately built module, and without AWS_LC_FIPS_SYS_USE_SYSTEM=1 it looks for one and falls back to the bundled source quietly. A certificate covers one module version built as its security policy says, such as AWS-LC FIPS 4.0.0 (certificate #5596, the static module) or AWS-LC-FIPS 2.0 (#4816 static, #5429 dynamic).",
+      "remedy": "That the shipped binary links the certified module: build the module from the source and with the steps its security policy names, point aws-lc-fips-sys (0.14 and newer) at it with AWS_LC_FIPS_SYS_SYSTEM_DIR, which fails the build rather than fall back to the bundled source, and check the binary or its startup, such as awslc_version_string() returning the certified version and aws_lc_rs::try_fips_mode() succeeding. Then waive this rule, saying where that evidence is kept.",
+      "references": [
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596",
+        "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf",
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4816",
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5429",
+        "https://crates.io/crates/aws-lc-fips-sys",
+        "https://github.com/aws/aws-lc/blob/main/crypto/fipsmodule/FIPS.md"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "aws-lc-fips-sys@0.14.4",
+          "aws-lc-fips-sys@0.13.17",
+          "aws-lc-fips-sys@0.12.15"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BUILD-OPENSSL-VENDORED",
+      "title": "OpenSSL compiled into the build",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "openssl-src"
+      ],
+      "reason": "openssl-src compiles OpenSSL from source into the build, without its FIPS provider (enable-fips): it is never a validated build, and current openssl-src releases bundle OpenSSL 4.0, which no certificate covers.",
+      "remedy": {
+        "fips-aws-lc": "Remove the dependency on OpenSSL (see FIPS-BACKEND-OPENSSL).",
+        "fips-openssl": "Turn off the vendored feature of whatever enables it (openssl, openssl-sys, native-tls, or a client's vendored-openssl or native-tls-vendored feature), so the build links the system's OpenSSL, whose FIPS provider is a validated version installed with openssl fipsinstall."
+      },
+      "references": [
+        "https://docs.openssl.org/3.5/man7/fips_module/",
+        "https://github.com/alexcrichton/openssl-src-rs"
+      ],
+      "notes": [
+        {
+          "via": [
+            "rdkafka",
+            "rdkafka-sys"
+          ],
+          "text": "rdkafka: use its ssl feature, not ssl-vendored."
+        },
+        {
+          "via": [
+            "reqwest",
+            "native-tls",
+            "hyper-tls",
+            "tokio-native-tls",
+            "async-openai",
+            "tokio-tungstenite"
+          ],
+          "text": "Use the native-tls feature, not native-tls-vendored (or vendored)."
+        },
+        {
+          "via": [
+            "tiberius",
+            "lapin",
+            "fred",
+            "libssh2-sys",
+            "ssh2",
+            "git2",
+            "libgit2-sys",
+            "curl-sys"
+          ],
+          "text": "Turn off this crate's vendored-openssl feature."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "openssl-src@300.6.1+3.6.3",
+          "openssl-src@400.0.2+4.0.3",
+          "rdkafka@0.40.0",
+          "native-tls@0.2.18"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-EVIDENCE-OPENSSL-PROVIDER",
+      "title": "Whether OpenSSL runs a validated FIPS provider",
+      "presets": [
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "evidence",
+      "packages": [
+        "openssl-sys"
+      ],
+      "reason": "The graph shows that the build links OpenSSL, not that OpenSSL runs a validated FIPS provider: the provider is a separate module the system installs and configures, and which OpenSSL the binary loads, and how, is decided when it is built and run.",
+      "remedy": "That the system's OpenSSL FIPS provider is a validated version, such as 3.1.2 (certificate #4985) or 3.5.9 (#5586), installed with openssl fipsinstall and loaded by openssl.cnf with fips=yes as a default property; that the binary links that OpenSSL (openssl-sys links it dynamically unless OPENSSL_STATIC is set); and that the program checks at startup that it runs in approved mode, such as with EVP_default_properties_is_fips_enabled. Then waive this rule, saying where that evidence is kept.",
+      "references": [
+        "https://docs.openssl.org/3.5/man7/fips_module/",
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4985",
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "openssl-sys@0.9.118"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-BUILD-RUSTLS-OPENSSL-PROVIDER",
+      "title": "rustls without an OpenSSL provider",
+      "presets": [
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "require",
+      "packages": [
+        "rustls-openssl"
+      ],
+      "if_present": [
+        "rustls"
+      ],
+      "reason": "rustls is in the graph without a crypto provider built on OpenSSL, and its built-in providers, ring and aws-lc-rs, are forbidden here.",
+      "remedy": "Add rustls-openssl, call rustls_openssl::fips::enable() (unless openssl.cnf already loads the FIPS provider), install rustls_openssl::default_provider() as the process default before building any rustls configuration, set require_ems, and check ClientConfig::fips() and ServerConfig::fips(). Or use native-tls instead of rustls.",
+      "references": [
+        "https://docs.rs/rustls-openssl/latest/rustls_openssl/fips/index.html",
+        "https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html"
+      ],
+      "notes": [
+        {
+          "via": [
+            "async-nats",
+            "quinn",
+            "quinn-proto",
+            "mongodb"
+          ],
+          "text": "This crate builds rustls configurations with its own ring or aws-lc-rs provider, so it can't use rustls-openssl."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "rustls-openssl@0.4.2",
+          "rustls@0.23.46"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-POSTGRES-SCRAM",
+      "title": "PostgreSQL password authentication in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "postgres-protocol",
+        "sqlx-postgres"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "tokio-postgres (through postgres-protocol) and sqlx compute PostgreSQL's SCRAM-SHA-256 and MD5 password authentication with pure-Rust sha2, hmac and md-5, outside the module, whenever they log in with a password.",
+      "remedy": {
+        "fips-aws-lc": "Decide whether password authentication can run. Where it can't, because the client authenticates with TLS client certificates (pg_hba.conf's cert method) or peer authentication over a Unix socket, waive this rule with that reason, scoped with via to the crate that wraps the client if you have one. Where it can, it needs an exception your assessor agrees to.",
+        "fips-openssl": "Decide whether password authentication can run. Where it can't, because the client authenticates with TLS client certificates (pg_hba.conf's cert method) or peer authentication over a Unix socket, waive this rule with that reason, scoped with via to the crate that wraps the client if you have one. A client built on libpq, such as diesel's postgres backend, runs SCRAM in libpq on OpenSSL instead."
+      },
+      "references": [
+        "https://www.postgresql.org/docs/current/sasl-authentication.html",
+        "https://www.postgresql.org/docs/current/auth-cert.html"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "postgres-protocol@0.6.12",
+          "tokio-postgres@0.7.18",
+          "sqlx-postgres@0.9.1",
+          "tokio-postgres-rustls@0.14.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-MYSQL",
+      "title": "MySQL password authentication in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "mysql_common",
+        "sqlx-mysql"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "mysql_async (through mysql_common) and sqlx compute MySQL's mysql_native_password (SHA-1) and caching_sha2_password (SHA-256, and RSA with sqlx's mysql-rsa) password exchanges with pure-Rust crates, outside the module.",
+      "remedy": "Decide whether a password exchange can run. Where it can't, such as with auth_socket over a Unix socket, waive this rule with that reason; where it can, it needs an exception your assessor agrees to.",
+      "references": [
+        "https://dev.mysql.com/doc/refman/8.4/en/caching-sha2-pluggable-authentication.html"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "mysql_common@0.37.3",
+          "mysql_async@0.37.1",
+          "sqlx-mysql@0.9.1"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-MONGODB",
+      "title": "MongoDB password authentication in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "mongodb"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "The mongodb driver computes SCRAM-SHA-1 and SCRAM-SHA-256 password authentication with pure-Rust sha1, sha2, hmac, pbkdf2 and md-5, outside the module.",
+      "remedy": "Authenticate with X.509 client certificates (MONGODB-X509) over TLS, which needs no password exchange, then waive this rule with that reason. The waiver covers the driver's hashes, not its TLS backend, which other rules check.",
+      "references": [
+        "https://www.mongodb.com/docs/manual/core/security-scram/",
+        "https://www.mongodb.com/docs/manual/core/security-x.509/"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "mongodb@3.10.2"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-NATS-NKEYS",
+      "title": "NATS NKey authentication",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "nkeys"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "nkeys signs NATS authentication challenges (NKeys and credentials files) with pure-Rust Ed25519 (ed25519-dalek), outside the module.",
+      "remedy": "Build async-nats without its nkeys feature (default-features = false, with the features you use), and authenticate with TLS client certificates, or a token or user and password over TLS.",
+      "references": [
+        "https://docs.nats.io/running-a-nats-service/configuration/securing_nats/auth_intro/nkey_auth"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "nkeys@0.4.5",
+          "async-nats@0.53.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-AWS-SIGV4",
+      "title": "AWS request signing in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "aws-sigv4"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "aws-sigv4 signs every AWS request (SigV4's HMAC-SHA-256, and SigV4a's ECDSA P-256) with pure-Rust hmac, sha2 and p256, outside the module. It has no feature that moves the signing into one.",
+      "remedy": "Turn off the sigv4a feature if you don't use multi-Region access points (default features off on the SDK crates). The signing itself needs an exception your assessor agrees to, recorded as a waiver of this rule, or a signer that uses the module, which aws-sigv4 can't be.",
+      "references": [
+        "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv.html"
+      ],
+      "notes": [
+        {
+          "via": [
+            "opensearch"
+          ],
+          "text": "opensearch's aws-auth feature signs requests with aws-sigv4."
+        },
+        {
+          "via": [
+            "mongodb"
+          ],
+          "text": "mongodb's aws-auth feature signs with aws-sigv4."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "aws-sigv4@1.6.6",
+          "aws-config@1.13.4",
+          "opensearch@2.4.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-NTLM-KERBEROS",
+      "title": "NTLM and Kerberos in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "winauth",
+        "sspi"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "winauth and sspi implement NTLM (and sspi Kerberos) in pure Rust. NTLM is built on MD4, MD5, HMAC-MD5 and RC4, none of them FIPS-approved.",
+      "remedy": "Authenticate another way: SQL Server or LDAP accounts over the module's TLS, or Kerberos through the system's GSSAPI library.",
+      "references": [
+        "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/b38c36ed-2804-4868-a9ff-8dd3182128e4"
+      ],
+      "notes": [
+        {
+          "via": [
+            "tiberius"
+          ],
+          "text": "tiberius's default features include winauth: turn them off and enable tds80 and the others you use."
+        },
+        {
+          "via": [
+            "ldap3"
+          ],
+          "text": "ldap3's ntlm feature uses sspi."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "winauth@0.0.5",
+          "sspi@0.16.1",
+          "tiberius@0.13.0",
+          "ldap3@0.12.1"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-JWT-RUST-CRYPTO",
+      "title": "jsonwebtoken's pure-Rust backend",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "features": [
+        "jsonwebtoken:rust_crypto"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "jsonwebtoken's rust_crypto feature signs and verifies tokens with pure-Rust hmac, sha2, rsa, p256, p384 and ed25519-dalek, outside the module.",
+      "remedy": {
+        "fips-aws-lc": "Use jsonwebtoken's aws_lc_rs feature instead (with aws-lc-rs's fips feature declared yourself).",
+        "fips-openssl": "jsonwebtoken has no OpenSSL backend: sign and verify tokens with the openssl crate, or a JOSE library built on it, such as josekit."
+      },
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "octocrab"
+          ],
+          "text": "octocrab: use jwt-aws-lc-rs, not jwt-rust-crypto."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "jsonwebtoken@12.0.0",
+          "octocrab@0.54.9"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-JWT-SIMPLE",
+      "title": "jwt-simple",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "jwt-simple"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "jwt-simple signs and verifies tokens with BoringSSL and pure-Rust crates (k256, p256, ed25519-compact, ml-dsa), outside the module.",
+      "remedy": {
+        "fips-aws-lc": "Use jsonwebtoken with its aws_lc_rs feature.",
+        "fips-openssl": "Use the openssl crate, or a JOSE library built on it, such as josekit."
+      },
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "jwt-simple@0.12.17"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-OIDC",
+      "title": "OpenID Connect token verification in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "openidconnect"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "openidconnect verifies ID token signatures with pure-Rust rsa, p256, p384, ed25519-dalek and hmac, outside the module.",
+      "remedy": "Verify ID tokens with the module, such as with jsonwebtoken's aws_lc_rs feature (fips-aws-lc) or the openssl crate (fips-openssl), and keep openidconnect out of the build, or waive this rule with your assessor's agreement.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "openidconnect@4.1.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-AUTH-WEBAUTHN",
+      "title": "WebAuthn verification in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "webauthn-rs-core"
+      ],
+      "versions": [
+        ">=0.6"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "webauthn-rs 0.6 and newer verify passkey registrations and assertions with pure-Rust rsa, p256 and sha2, outside the module. (0.5 verified them with OpenSSL, which the backend rules judge.)",
+      "remedy": "Waive this rule with your assessor's agreement, or verify assertions with the module.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "webauthn-rs-core@0.6.2",
+          "webauthn-rs-core@0.5.4"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PROTOCOL-SSH",
+      "title": "SSH in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "russh",
+        "thrussh"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "russh implements SSH's key exchange, ciphers and signatures largely with pure-Rust crates (curve25519-dalek, ed25519-dalek, rsa, p256, aes, ctr, chacha20, poly1305, ml-kem), outside the module, even with its aws-lc-rs feature. thrussh does it with libsodium and pure-Rust crates, with OpenSSL only as an option.",
+      "remedy": {
+        "fips-aws-lc": "Run the system's FIPS-mode OpenSSH, or waive this rule with your assessor's agreement.",
+        "fips-openssl": "Use ssh2, which runs libssh2 on the system's OpenSSL, or the system's FIPS-mode OpenSSH."
+      },
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "russh@0.65.4",
+          "thrussh@0.49.0",
+          "thrussh-keys@0.22.1"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PROTOCOL-OPENPGP",
+      "title": "rPGP",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "pgp"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "rPGP (the pgp crate) computes OpenPGP encryption and signatures with pure-Rust crates, outside the module.",
+      "remedy": "Use an OpenPGP implementation built on the module, such as Sequoia's crypto-openssl backend under fips-openssl, or a format the module supports, such as CMS.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "pgp@0.16.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PROTOCOL-OPENPGP-SEQUOIA",
+      "title": "Sequoia's backends outside the module",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "features": [
+        "sequoia-openpgp:crypto-nettle",
+        "sequoia-openpgp:crypto-rust",
+        "sequoia-openpgp:crypto-botan",
+        "sequoia-openpgp:crypto-botan2",
+        "sequoia-openpgp:crypto-cng"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "Sequoia does its cryptography with the backend a feature selects: crypto-nettle (the default), crypto-rust, crypto-botan and crypto-cng are outside the module this preset selects.",
+      "remedy": {
+        "fips-aws-lc": "Sequoia has no AWS-LC backend: use a format the module supports, such as CMS, or waive this rule with your assessor's agreement.",
+        "fips-openssl": "Build Sequoia with default features off and its crypto-openssl backend."
+      },
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "sequoia-openpgp@2.5.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PROTOCOL-AGE",
+      "title": "age",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "age",
+        "age-core"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "age encrypts files with X25519, ChaCha20-Poly1305, HKDF and scrypt in pure Rust: algorithms FIPS 140 doesn't approve, outside the module.",
+      "remedy": "Encrypt with AES-GCM and ECDH on P-256 or P-384 from the module.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "age@0.11.5",
+          "age-core@0.11.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PROTOCOL-NOISE",
+      "title": "snow's built-in cryptography",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "features": [
+        "snow:default-resolver",
+        "snow:ring"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "snow's built-in resolvers do the Noise protocol's cryptography outside the module: default-resolver with pure-Rust crates (curve25519-dalek, chacha20poly1305, aes-gcm, blake2, sha2), and ring with ring.",
+      "remedy": "Turn off snow's default features and give it a CryptoResolver backed by the module, or use TLS from the module instead. Noise's standard key agreement is X25519 or X448, so check with your assessor that the resolver's algorithms are approved.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "snow@0.10.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PROTOCOL-PKCS12",
+      "title": "PKCS#12 key stores in pure Rust",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "p12-keystore",
+        "p12"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "Decrypts PKCS#12 key stores (private keys protected with PBKDF2 or scrypt and 3DES or AES-CBC) with pure-Rust crates, outside the module.",
+      "remedy": "Decide whether a PKCS#12 key store can be loaded. Load keys from PEM or PKCS#8 files the module decrypts, or, where no PKCS#12 key store is ever configured, waive this rule with that reason.",
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "tcp-stream",
+            "lapin",
+            "amq-protocol",
+            "amq-protocol-tcp"
+          ],
+          "text": "lapin's rustls feature always links p12-keystore through tcp-stream, which uses it only for a PKCS#12 identity you configure."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "p12-keystore@0.2.1",
+          "lapin@4.13.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PROTOCOL-COOKIES",
+      "title": "Signed and private cookies",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "features": [
+        "cookie:private",
+        "cookie:signed"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "cookie's private and signed features encrypt (AES-GCM) and sign (HMAC-SHA-256) session cookies with pure-Rust crates, outside the module.",
+      "remedy": "Keep session state on the server behind a random session ID from the module, or encrypt and sign cookies yourself with the module.",
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "actix-web"
+          ],
+          "text": "actix-web's secure-cookies feature enables both."
+        },
+        {
+          "via": [
+            "axum-extra"
+          ],
+          "text": "axum-extra's cookie-private and cookie-signed features enable them."
+        },
+        {
+          "via": [
+            "rocket"
+          ],
+          "text": "rocket's secrets feature enables private cookies."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "cookie@0.18.1",
+          "cookie@0.19.0-rc.0",
+          "actix-web@4.20.0",
+          "axum-extra@0.12.6"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-SYMMETRIC",
+      "title": "Pure-Rust block ciphers and their modes",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "aes",
+        "aes-gcm",
+        "aes-gcm-siv",
+        "aes-siv",
+        "aes-kw",
+        "ccm",
+        "eax",
+        "ocb3",
+        "cbc",
+        "ctr",
+        "cfb-mode",
+        "ofb",
+        "xts-mode",
+        "des",
+        "blowfish",
+        "twofish",
+        "camellia",
+        "cast5",
+        "sm4",
+        "rc2",
+        "rc4"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "A pure-Rust implementation of a block cipher or cipher mode, outside the module.",
+      "remedy": "Encrypt with the module. If the crate protects nothing, waive the rule with that reason, scoped with via to the crate that uses it.",
+      "references": [
+        "https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs"
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "aes@0.9.4",
+          "aes-gcm@0.11.1",
+          "cbc@0.2.1",
+          "ctr@0.10.1",
+          "des@0.9.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-CHACHA",
+      "title": "ChaCha20, Salsa20 and Poly1305",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "chacha20",
+        "chacha20poly1305",
+        "salsa20",
+        "xsalsa20poly1305",
+        "poly1305",
+        "crypto_box",
+        "crypto_secretbox"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "ChaCha20, Salsa20 and Poly1305 aren't FIPS-approved algorithms, and these crates are outside the module.",
+      "remedy": "Use an approved algorithm, such as AES-GCM, from the module. If the crate protects nothing, waive the rule with that reason, scoped with via to the crate that uses it.",
+      "references": [
+        "https://docs.rs/rand/latest/rand/rngs/struct.StdRng.html"
+      ],
+      "notes": [
+        {
+          "via": [
+            "rand",
+            "rand_core"
+          ],
+          "text": "rand's StdRng and ThreadRng run ChaCha12 (from chacha20 since rand 0.10, rand_chacha before), which isn't an approved DRBG. Keys, nonces, tokens and session IDs must come from the module (aws_lc_rs::rand or openssl::rand); if rand only makes values that protect nothing, waive with via rand."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "chacha20@0.10.2",
+          "chacha20poly1305@0.11.0",
+          "rand@0.10.4"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-RANDOM",
+      "title": "Random numbers outside the module",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "getrandom",
+        "rand_chacha"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "getrandom reads the operating system's random numbers, and rand_chacha generates them with ChaCha: neither is the module's approved random bit generator, which keys, nonces and other secrets must come from.",
+      "remedy": "Draw secrets from the module (aws_lc_rs::rand or openssl::rand). Where a crate only makes values that protect nothing, such as hash seeds, waive the rule with that reason, scoped with via to that crate.",
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "rand",
+            "rand_core"
+          ],
+          "text": "rand's StdRng and ThreadRng run ChaCha12 (from chacha20 since rand 0.10, rand_chacha before), which isn't an approved DRBG. Keys, nonces, tokens and session IDs must come from the module (aws_lc_rs::rand or openssl::rand); if rand only makes values that protect nothing, waive with via rand."
+        },
+        {
+          "via": [
+            "rand",
+            "rand_core",
+            "uuid",
+            "ahash",
+            "tempfile"
+          ],
+          "text": "Most crates read getrandom for values that protect nothing, such as hash seeds, temporary file names and random UUIDs; waive with via them where that holds."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "getrandom@0.4.3",
+          "getrandom@0.3.4",
+          "rand_chacha@0.10.0",
+          "rand@0.10.4",
+          "uuid@1.29.3",
+          "ahash@0.8.15",
+          "tempfile@3.27.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-HASH",
+      "title": "Pure-Rust hash functions",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "sha1",
+        "sha1_smol",
+        "sha2",
+        "sha3",
+        "md-5",
+        "md5",
+        "md4",
+        "blake2",
+        "blake3",
+        "ripemd",
+        "sm3",
+        "whirlpool",
+        "tiger",
+        "streebog"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "A pure-Rust hash function, outside the module.",
+      "remedy": "Hash with the module for any security purpose. Hashing for something else, such as a cache key, a content checksum or a protocol identifier, doesn't need a validated module: waive the rule with that reason, scoped with via to the crate that does it.",
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "postgres-protocol",
+            "sqlx-postgres"
+          ],
+          "text": "PostgreSQL password authentication (SCRAM-SHA-256, MD5): a security use, which FIPS-AUTH-POSTGRES-SCRAM covers. A waiver of that rule doesn't cover hashes something else uses too."
+        },
+        {
+          "via": [
+            "tokio-postgres-rustls"
+          ],
+          "text": "tokio-postgres-rustls hashes the server's certificate (SHA-256, -384 or -512) for SCRAM channel binding: part of password authentication."
+        },
+        {
+          "via": [
+            "redis"
+          ],
+          "text": "redis hashes Lua scripts with SHA-1 to name them for EVALSHA: an identifier, not a security use."
+        },
+        {
+          "via": [
+            "uuid"
+          ],
+          "text": "uuid's v5 feature hashes names with SHA-1 to make UUIDs: an identifier, not a security use."
+        },
+        {
+          "via": [
+            "tungstenite"
+          ],
+          "text": "tungstenite computes the WebSocket handshake's Sec-WebSocket-Accept with SHA-1, which RFC 6455 defines as a check that the server speaks WebSocket, not a security function."
+        },
+        {
+          "via": [
+            "aws-smithy-checksums"
+          ],
+          "text": "aws-smithy-checksums computes S3 content checksums (MD5, SHA-1, SHA-256): integrity checks against corruption."
+        },
+        {
+          "via": [
+            "sqlx-core",
+            "sqlx"
+          ],
+          "text": "sqlx hashes migrations with SHA-384 (sha2) to detect changed migrations: a checksum."
+        },
+        {
+          "via": [
+            "oauth2"
+          ],
+          "text": "oauth2 hashes PKCE code verifiers with SHA-256 (sha2), which is part of authorization: a security use."
+        },
+        {
+          "via": [
+            "async-openai"
+          ],
+          "text": "async-openai's webhook feature verifies webhook signatures with HMAC-SHA-256: a security use."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "sha2@0.11.2",
+          "sha1@0.11.0",
+          "sha1_smol@1.0.1",
+          "md-5@0.11.0",
+          "blake3@1.8.8"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-MAC-KDF",
+      "title": "Pure-Rust MACs and key derivation",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "hmac",
+        "cmac",
+        "hkdf",
+        "pbkdf2"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "A pure-Rust MAC or key derivation function, outside the module.",
+      "remedy": "Use HMAC, HKDF or PBKDF2 from the module.",
+      "references": [],
+      "notes": [
+        {
+          "via": [
+            "async-openai"
+          ],
+          "text": "async-openai's webhook feature verifies webhook signatures with HMAC-SHA-256: a security use."
+        },
+        {
+          "via": [
+            "rsa",
+            "ecdsa",
+            "rfc6979"
+          ],
+          "text": "Deterministic ECDSA and RSA use HMAC internally; this is part of the signature crate it's beneath."
+        }
+      ],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "hmac@0.13.0",
+          "hkdf@0.13.0",
+          "pbkdf2@0.13.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-PASSWORD-HASHING",
+      "title": "Password hashing",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "argon2",
+        "bcrypt",
+        "scrypt",
+        "password-hash",
+        "balloon-hash"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "Argon2, bcrypt, scrypt and balloon hashing aren't FIPS-approved password-based key derivation, and these crates are outside the module.",
+      "remedy": "Derive and verify password hashes with PBKDF2 from the module.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "argon2@0.6.0",
+          "bcrypt@0.19.3",
+          "scrypt@0.12.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-PUBLIC-KEY",
+      "title": "Pure-Rust public-key cryptography",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "rsa",
+        "dsa",
+        "ecdsa",
+        "p224",
+        "p256",
+        "p384",
+        "p521",
+        "k256",
+        "sm2",
+        "ed25519-dalek",
+        "ed25519-compact",
+        "x25519-dalek",
+        "curve25519-dalek",
+        "ed448-goldilocks",
+        "x448",
+        "cx448"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "A pure-Rust implementation of signatures or key agreement, outside the module.",
+      "remedy": "Sign, verify and agree on keys with the module.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "rsa@0.10.0",
+          "p256@0.14.0",
+          "ed25519-dalek@3.0.0",
+          "curve25519-dalek@5.1.0",
+          "x25519-dalek@3.0.0"
+        ]
+      }
+    },
+    {
+      "id": "FIPS-PRIMITIVE-POST-QUANTUM",
+      "title": "Pure-Rust post-quantum cryptography",
+      "presets": [
+        "fips-aws-lc",
+        "fips-openssl"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "ml-kem",
+        "ml-dsa",
+        "slh-dsa",
+        "pqcrypto",
+        "pqcrypto-*"
+      ],
+      "covers": [
+        "FIPS-PRIMITIVE-*"
+      ],
+      "reason": "A pure-Rust (or PQClean) implementation of a post-quantum algorithm, outside the module.",
+      "remedy": "Use ML-KEM and ML-DSA from the module where it offers them.",
+      "references": [],
+      "checked": {
+        "at": "2026-11-30",
+        "against": [
+          "ml-kem@0.3.4",
+          "ml-dsa@0.1.2"
+        ]
+      }
+    }
+  ]
+}

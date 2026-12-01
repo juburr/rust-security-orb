@@ -37,7 +37,8 @@ jobs:
   # Runs the command scripts, with PARAM_* set directly, against stand-ins for the tools: the exact
   # arguments each one builds, findings, report_only, tools that don't complete, the reports, and
   # run records checked against schemas/run-record.v1.json. Then checks that each command's YAML
-  # passes every parameter its script reads.
+  # passes every parameter its script reads, and that the preset catalog is valid, versioned and
+  # documented.
   test-commands:
     docker:
       - image: cimg/python:3.13
@@ -52,6 +53,9 @@ jobs:
       - run:
           name: Run wiring test
           command: bash tests/wiring_test.sh
+      - run:
+          name: Run preset catalog test
+          command: bash tests/presets_test.sh
   # Checks the GitHub Actions in actions/ against the commands they mirror, and actions/run_script.sh.
   test-actions:
     docker:

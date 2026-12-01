@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rust-security-orb preset catalog, format 1",
+  "description": "src/scripts/lib/tree_presets.json: the presets tree_forbid checks with its preset parameter, and their rules. tests/presets_test.sh validates the catalog against this schema, then checks what a schema can't: unique IDs, a remedy for every preset a rule is in, each preset's rules_sha256, and that docs/presets.md is generated from it.",
+  "type": "object",
+  "required": ["format", "docs", "presets", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": 1 },
+    "docs": { "description": "Where the generated rule reference is published; the log points there.", "type": "string", "pattern": "^https://" },
+    "presets": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["title", "summary", "caveats", "revision", "rules_sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "minLength": 1 },
+          "summary": { "description": "What the preset is for, and what it checks.", "type": "string", "minLength": 1 },
+          "caveats": { "description": "What a passing check doesn't show.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+          "revision": { "description": "Raised by one whenever a change to the preset's rules changes what they check; reports and run records name it.", "type": "integer", "minimum": 1 },
+          "rules_sha256": { "description": "The SHA-256 of what the preset's rules check (tests/presets_test.sh prints it), so a change to them can't go in without a new revision.", "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "presets", "tier", "effect", "reason", "remedy", "references", "checked"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "description": "What waivers, reports and the log name the rule by. Never reused for another rule.", "type": "string", "pattern": "^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+$" },
+          "title": { "type": "string", "minLength": 1 },
+          "presets": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+          "tier": { "enum": ["standard", "strict"] },
+          "effect": { "enum": ["forbid", "require"] },
+          "disposition": {
+            "description": "What a finding does to the step: deny (the default) fails it as a violation; review fails it until a waiver records the decision, for a crate whose use the graph can't judge; evidence asks for proof the graph can't give, which a waiver records, and fails it only with tree_forbid's unresolved_evidence: deny.",
+            "enum": ["deny", "review", "evidence"]
+          },
+          "packages": {
+            "description": "Package name patterns, as tree_forbid's forbidden_packages takes them: * matches any run of characters and ? any one.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
+          },
+          "features": {
+            "description": "crate:feature patterns, as tree_forbid's forbidden_features takes them.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+:[^:]+$" }
+          },
+          "if_present": {
+            "description": "For a rule that requires packages: the packages whose presence makes it apply. Without it, the packages are always required.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
+          },
+          "versions": {
+            "description": "For a rule that forbids packages: only at versions one of these requirements meets, each comparators separated by commas (>=, >, <=, <, =), such as \">=0.14\". A partial version is padded with zeros: 0.14 is 0.14.0. Versions compare by SemVer precedence: a pre-release comes before its release, and build metadata doesn't count.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^\\s*(>=|<=|>|<|=)?\\s*[0-9]+(\\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?\\s*(,\\s*(>=|<=|>|<|=)?\\s*[0-9]+(\\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?\\s*)*$" }
+          },
+          "covers": {
+            "description": "Patterns of the rule IDs (* and ?) whose findings beneath this rule's packages it settles: removing or waiving them covers what only they bring in. A rule always covers its own findings; without covers, nothing else's.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Z0-9*?]+(-[A-Z0-9*?]+)*$" }
+          },
+          "reason": { "description": "Why a violation matters, in a sentence or two.", "type": "string", "minLength": 1 },
+          "remedy": {
+            "description": "How to fix a violation: one text for every preset, or one per preset the rule is in.",
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }
+            ]
+          },
+          "references": { "type": "array", "items": { "type": "string", "pattern": "^https://" } },
+          "notes": {
+            "description": "What a violation means for a particular client, and how that client picks the FIPS build: shown with a violation when a package via names is on its path or depends on it directly.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["via", "text"],
+              "additionalProperties": false,
+              "properties": {
+                "via": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" } },
+                "presets": { "description": "The presets the note is for; every preset the rule is in without it.", "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+                "text": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "checked": {
+            "description": "When the rule's claims were last checked, and against which crate versions (name@version): what the reason, fix and notes say holds for them.",
+            "type": "object",
+            "required": ["at", "against"],
+            "additionalProperties": false,
+            "properties": {
+              "at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+              "against": {
+                "type": "array", "minItems": 1, "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]+@[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" }
+              }
+            }
+          }
+        },
+        "allOf": [
+          { "if": { "properties": { "disposition": { "const": "evidence" } }, "required": ["disposition"] },
+            "then": { "properties": { "effect": { "const": "forbid" } }, "required": ["packages"] } }
+        ],
+        "oneOf": [
+          { "required": ["packages"], "not": { "required": ["features"] } },
+          { "required": ["features"], "not": { "anyOf": [{ "required": ["packages"] }, { "required": ["if_present"] }] } }
+        ],
+        "if": { "properties": { "effect": { "const": "forbid" } } },
+        "then": { "not": { "required": ["if_present"] } },
+        "else": { "not": { "required": ["versions"] } },
+        "dependentRequired": { "versions": ["packages"] }
+      }
+    }
+  }
+}

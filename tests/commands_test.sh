@@ -498,8 +498,10 @@ done
 
 SCRIPT_RUST_SECURITY_LIB=$(cat "${SCRIPTS}/lib/rust_security.sh")
 SCRIPT_CARGO_TREE_LIB=$(cat "${SCRIPTS}/lib/cargo_tree.sh")
+SCRIPT_TREE_RULES_LIB=$(cat "${SCRIPTS}/lib/tree_rules.sh")
+SCRIPT_TREE_PRESETS_JSON=$(cat "${SCRIPTS}/lib/tree_presets.json")
 SCRIPT_DEP_V0_PY=$(cat "${SCRIPTS}/lib/dep_v0.py")
-export SCRIPT_RUST_SECURITY_LIB SCRIPT_CARGO_TREE_LIB SCRIPT_DEP_V0_PY
+export SCRIPT_RUST_SECURITY_LIB SCRIPT_CARGO_TREE_LIB SCRIPT_TREE_RULES_LIB SCRIPT_TREE_PRESETS_JSON SCRIPT_DEP_V0_PY
 
 # new_case: a fresh HOME, working directory, output_dir and record of calls.
 new_case() {
@@ -2680,7 +2682,8 @@ tree_graph() {
 }
 
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-forbid PARAM_FORBIDDEN_PACKAGES= PARAM_FORBIDDEN_FEATURES=
-    PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM=)
+    PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM= PARAM_PRESET= PARAM_PRESET_TIER=standard PARAM_PRESET_WAIVERS=
+    PARAM_UNUSED_WAIVERS=warn PARAM_UNRESOLVED_EVIDENCE=warn)
 
 begin "tree_forbid"
 tree_case
@@ -2813,6 +2816,548 @@ run tree_forbid.sh PARAM_WORKSPACE=true PARAM_FORBIDDEN_FEATURES=index:writer PA
     PARAM_ONLY_IF_REACHABLE_FROM=server
 check "and runs when it is, on the workspace's unified features" failed
 check "finding the feature" said "forbidden: path:index@0.1.0 with feature writer (index:writer)"
+
+begin "tree_forbid: presets"
+# A catalog with a rule of every kind, in two presets, so these tests don't
+# follow the real catalog's rules, which change as the ecosystem does.
+FIXTURE_CATALOG="${ROOT}/tests/fixtures/presets/catalog.json"
+FIXTURE_PRESETS=$(cat "${FIXTURE_CATALOG}")
+set_default "SCRIPT_TREE_PRESETS_JSON=${FIXTURE_PRESETS}"
+tree_case
+tree_graph
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_FORBIDDEN_PACKAGES=acmes PARAM_RUN_RECORD=true PARAM_JUNIT=true
+check "a preset's violations fail the step" failed
+check "naming the preset, its revision and tier first" said "Preset test-a (Test A), revision 3, standard tier: 6 rules."
+check "a forbidden package, with the rule's ID and the path" said "forbidden: acme-sys@1.0.0 (T-FORBID-ACME), reached by work v0.1.0 -> acme-sys v1.0.0"
+check "why it matters" said "    why: acme is not allowed here."
+check "and how to fix it, for this preset" said "    fix: Fix it the A way."
+check "and a note for a client on its path, naming it" said "    note (work): The A note for work."
+check "but not a note whose clients aren't there" not_said "Never shown."
+check "a forbidden feature" said "forbidden: path:index@0.1.0 with feature writer (T-FORBID-WRITER), reached by work v0.1.0 -> index v0.1.0"
+check "a crate without a feature it requires" said "missing: git:itoa@1.0.11 without feature fast (T-REQUIRE-ITOA-FAST), reached by work v0.1.0 -> itoa v1.0.11"
+check "a package required beside another" said "missing: guard (T-REQUIRE-GUARD), required with alt@0.1.0, reached by work v0.1.0 -> alt v0.1.0"
+check "with the parameters' own rules beside them" said "forbidden: acmes@2.0.0 (acmes), reached by work v0.1.0 -> acmes v2.0.0"
+check "the strict tier's rules aren't checked at the standard tier" not_said "T-STRICT-PROC-MACRO"
+check "each broken rule is an error with its reason" said "ERROR: T-FORBID-ACME: acme is not allowed here. Found: acme-sys@1.0.0."
+check "saying what a requirement found" said "ERROR: T-REQUIRE-GUARD: alt needs guard beside it. Found: alt@0.1.0 without guard."
+check "and where the rules are documented" said "ERROR: Each rule's fix is in the log above, and in https://example.test/presets.md."
+check "the summary counts the preset's rules and the parameters' apart" \
+    said "ERROR: cargo tree's graph breaks 4 rule(s) of preset test-a (revision 3, standard tier), with 4 violation(s), and holds 1 forbidden packages or features."
+REPORT="${CASE}/out/tree-forbid.json"
+check "the report names the preset, its tier and the catalog's SHA-256" json_is "${REPORT}" '.preset | "\(.name) \(.tier) \(.revision) \(.catalog_sha256)"' \
+    "test-a standard 3 $(sha256sum "${FIXTURE_CATALOG}" | awk '{ print $1 }')"
+check "and every rule's status" json_is "${REPORT}" '[.rules[] | "\(.id)=\(.status)"] | join(" ")' \
+    "acmes=failed T-FORBID-ACME=failed T-FORBID-WRITER=failed T-REQUIRE-SERDE-STD=passed T-REQUIRE-ITOA-FAST=failed T-REQUIRE-GUARD=failed T-REQUIRE-NOTHERE=not-applicable"
+check "a preset violation carries its reason and fix" json_is "${REPORT}" '.violations[] | select(.rule == "T-FORBID-ACME") | "\(.source) \(.kind) \(.pattern) \(.reason) \(.remedy)"' \
+    "preset package acme-* acme is not allowed here. Fix it the A way."
+check "and the notes that apply" json_is "${REPORT}" '.violations[] | select(.rule == "T-FORBID-ACME") | .notes | map("\(.via | join(",")): \(.text)") | join("; ")' \
+    "work: The A note for work."
+check "a parameter's has none" json_is "${REPORT}" '.violations[] | select(.rule == "acmes") | "\(.source) \(.reason)"' "parameter null"
+check "JUnit has a case per preset rule, by ID, with the reason" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-a" name="T-FORBID-ACME"><failure message="acme is not allowed here. Found: acme-sys@1.0.0.">forbidden: acme-sys@1.0.0 (T-FORBID-ACME), reached by work v0.1.0 -&gt; acme-sys v1.0.0'
+check "and the fix" file_has "${CASE}/out/junit/tree-forbid.xml" 'fix: Fix it the A way.'
+check "and the notes for the clients on its path" file_has "${CASE}/out/junit/tree-forbid.xml" 'note (work): The A note for work.</failure>'
+check "a rule that doesn't apply is skipped, saying why" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-a" name="T-REQUIRE-NOTHERE"><skipped message="not applicable: no package in the graph matches nothere"/>'
+check "a parameter's case is as before" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.package" name="acmes"><failure message="forbidden: acmes@2.0.0">work v0.1.0 -&gt; acmes v2.0.0</failure>'
+RECORD="${CASE}/out/tree-forbid.run-record.json"
+check "the run record names the preset and the rules it checked" json_is "${RECORD}" '.preset | "\(.name) \(.tier) \(.revision) \(.rules | join(","))"' \
+    "test-a standard 3 T-FORBID-ACME,T-FORBID-WRITER,T-REQUIRE-SERDE-STD,T-REQUIRE-ITOA-FAST,T-REQUIRE-GUARD,T-REQUIRE-NOTHERE"
+check "and counts every violation" json_is "${RECORD}" '.counts | "\(.violations) \(.waived) \(.unused_waivers)"' "5 0 0"
+
+tree_case
+tree_graph
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b
+check "another preset checks its own rules" said "forbidden: alt@0.1.0 (T-B-ALT), reached by work v0.1.0 -> alt v0.1.0"
+check "a shared rule with that preset's fix" said "    fix: Fix it the B way."
+check "and not the other preset's rules" not_said "T-FORBID-WRITER"
+check "or a note for another preset" not_said "The A note for work."
+check "a rule limited to versions passes other versions" not_said "(T-B-OLD-ACMES)"
+check "with the preset alone, the summary has no parameters" said "ERROR: cargo tree's graph breaks 2 rule(s) of preset test-b (revision 1, standard tier), with 2 violation(s)."
+
+begin "tree_forbid: coverage and versions"
+# acme-core and acme-util are only beneath acme-sys, which T-FORBID-ACME
+# forbids too, and acmes is there at a version T-B-OLD-ACMES forbids and one
+# it doesn't.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1acme-sys v1.0.0|" "2acme-core v1.0.0|" "3acme-util v1.0.0|" \
+    "1acmes v1.5.0|" "1acmes v2.0.0|" "1serde v1.0.200|std"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b PARAM_RUN_RECORD=true PARAM_JUNIT=true
+check "a forbidden package beneath another is covered, not reported" \
+    said "covered, only beneath acme-sys@1.0.0: acme-core@1.0.0 (T-FORBID-ACME), acme-util@1.0.0 (T-FORBID-ACME)"
+check "the one above it is" said "forbidden: acme-sys@1.0.0 (T-FORBID-ACME)"
+check "and a rule limited to versions finds the version it names" said "forbidden: acmes@1.5.0 (T-B-OLD-ACMES)"
+check "and not the other" not_said "forbidden: acmes@2.0.0"
+check "the count leaves out what is covered" said "breaks 2 rule(s) of preset test-b (revision 1, standard tier), with 2 violation(s)."
+REPORT="${CASE}/out/tree-forbid.json"
+check "the report lists what is covered, and by what" json_is "${REPORT}" \
+    '[.covered[] | "\(.package) \(.covered_by | map("\(.package)=\(.rule)") | join(","))"] | join("; ")' \
+    "acme-core@1.0.0 acme-sys@1.0.0=T-FORBID-ACME; acme-util@1.0.0 acme-sys@1.0.0=T-FORBID-ACME"
+check "and counts it per rule" json_is "${REPORT}" '.rules[] | select(.id == "T-FORBID-ACME") | "\(.status) \(.violations) \(.covered)"' "failed 1 2"
+check "the run record counts it" json_is "${CASE}/out/tree-forbid.run-record.json" '.counts | "\(.violations) \(.covered)"' "2 2"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1acme-sys v1.0.0|" "2acme-core v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b "PARAM_PRESET_WAIVERS=T-FORBID-ACME via work: reviewed" PARAM_JUNIT=true
+check "waiving the package above accepts what it covers" succeeded
+check "listing it" said "waived: acme-sys@1.0.0 (T-FORBID-ACME) via work: reviewed"
+check "JUnit skips the rule, with the waiver's reason" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-b" name="T-FORBID-ACME"><skipped message="waived via work: reviewed"/>'
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1acme-sys v1.0.0|" "2acme-core v1.0.0|" "1acme-core v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b
+check "a package also reached another way isn't covered" said "forbidden: acme-core@1.0.0 (T-FORBID-ACME)"
+
+begin "tree_forbid: preset waivers"
+tree_case
+tree_graph
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_PRESET_TIER=strict PARAM_REPORT_ONLY=true PARAM_RUN_RECORD=true PARAM_JUNIT=true \
+    "PARAM_PRESET_WAIVERS=$(printf '%s\n' '# Reviewed with the security team.' '' '  T-FORBID-ACME: acme-sys is a test double  ' \
+        'T-STRICT-PROC-MACRO via serde_derive: compile-time only' "T-REQUIRE-ITOA-FAST via work: itoa's fast path isn't needed")"
+check "the strict tier checks the standard rules and its own" said "Preset test-a (Test A), revision 3, strict tier: 7 rules."
+check "lists the waivers" said "  waiver: T-STRICT-PROC-MACRO via serde_derive: compile-time only"
+check "a waiver without via accepts every violation of its rule" said "waived: acme-sys@1.0.0 (T-FORBID-ACME): acme-sys is a test double"
+check "one with via, a package whose every direct dependent it names" \
+    said "waived: git:itoa@1.0.11 (T-REQUIRE-ITOA-FAST) via work: itoa's fast path isn't needed"
+check "but not one with another dependent, saying which" \
+    said "not waived: the waiver for T-STRICT-PROC-MACRO covers it only via serde_derive, but it is also a direct dependency of serde."
+check "which still fails" said "forbidden: proc-macro2@1.0.80 (T-STRICT-PROC-MACRO)"
+check "a waiver that accepted nothing is reported" \
+    said "WARN: preset_waivers waives T-STRICT-PROC-MACRO via serde_derive, which accepted no violation in any graph this step checked."
+check "with report_only, broken rules are warnings" said "WARN: T-FORBID-WRITER: The writer must not ship. Found: path:index@0.1.0 with writer."
+REPORT="${CASE}/out/tree-forbid.json"
+check "the report lists what was waived, and why" json_is "${REPORT}" '[.waived[] | "\(.rule) \(.package) \(.waiver.reason)"] | join("; ")' \
+    "T-FORBID-ACME acme-sys@1.0.0 acme-sys is a test double; T-REQUIRE-ITOA-FAST git:itoa@1.0.11 itoa's fast path isn't needed"
+check "and a waived rule's status" json_is "${REPORT}" '.rules[] | select(.id == "T-FORBID-ACME") | .status' waived
+check "and why a waiver didn't apply" json_is "${REPORT}" '.violations[] | select(.rule == "T-STRICT-PROC-MACRO") | .waiver_gap | "\(.via) \(.other_dependents)"' \
+    '["serde_derive"] ["serde"]'
+check "and which waivers were used" json_is "${REPORT}" '[.waivers[] | "\(.rule)=\(.used)"] | join(" ")' \
+    "T-FORBID-ACME=true T-STRICT-PROC-MACRO=false T-REQUIRE-ITOA-FAST=true"
+check "JUnit skips a waived rule, with the waiver's reason" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-a" name="T-FORBID-ACME"><skipped message="waived: acme-sys is a test double"/>'
+RECORD="${CASE}/out/tree-forbid.run-record.json"
+check "the run record keeps each waiver, with its reason and whether it was used" json_is "${RECORD}" \
+    '[.preset.waivers[] | "\(.rule) \(.via) \(.used)"] | join("; ")' "T-FORBID-ACME null true; T-STRICT-PROC-MACRO [\"serde_derive\"] false; T-REQUIRE-ITOA-FAST [\"work\"] true"
+check "and counts the waived and unused" json_is "${RECORD}" '.counts | "\(.violations) \(.waived) \(.unused_waivers)"' "3 2 1"
+check "says findings-reported" json_is "${RECORD}" '.outcome' findings-reported
+tree_case
+tree_graph
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_PRESET_TIER=strict \
+    "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME: test double' 'T-FORBID-WRITER: reviewed' 'T-REQUIRE-ITOA-FAST: reviewed' \
+        'T-REQUIRE-GUARD: reviewed' 'T-STRICT-PROC-MACRO via serde*: compile-time only')"
+check "every violation waived passes" succeeded
+check "saying so" said "Passed: cargo tree's graph breaks no rule of preset test-a (revision 3, strict tier)."
+check "a via pattern covers every dependent it matches" said "waived: proc-macro2@1.0.80 (T-STRICT-PROC-MACRO) via serde*: compile-time only"
+check "the report counts them" json_is "${CASE}/out/tree-forbid.json" '.waived | length' 5
+
+# A graph that breaks no rule, for the unused waivers.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1serde v1.0.200|std"
+tree_answer '*' graph.txt
+for level in allow warn deny; do
+    run tree_forbid.sh PARAM_PRESET=test-a "PARAM_PRESET_WAIVERS=T-FORBID-ACME: was needed once" "PARAM_UNUSED_WAIVERS=${level}" PARAM_RUN_RECORD=true \
+        PARAM_JUNIT=true
+    case "${level}" in
+        allow)
+            check "unused_waivers allow passes an unused waiver" succeeded
+            check "without a word" not_said "accepted no violation"
+            check "or a JUnit case" not_file_has "${CASE}/out/junit/tree-forbid.xml" "tree-forbid.unused-waiver"
+            ;;
+        warn)
+            check "warn passes it" succeeded
+            check "with a warning" said "WARN: preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked."
+            check "and JUnit skips a case for it" file_has "${CASE}/out/junit/tree-forbid.xml" \
+                '<testcase classname="tree-forbid.unused-waiver" name="T-FORBID-ACME"><skipped message="preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked."/>'
+            ;;
+        deny)
+            check "deny fails the step" failed
+            check "with an error" said "ERROR: preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked."
+            check "saying why" said "ERROR: preset_waivers has 1 unused waivers, and unused_waivers is deny."
+            check "and the run record says findings" json_is "${CASE}/out/tree-forbid.run-record.json" '"\(.outcome) \(.counts.unused_waivers)"' "findings 1"
+            check "JUnit fails a case for it" file_has "${CASE}/out/junit/tree-forbid.xml" \
+                '<testcase classname="tree-forbid.unused-waiver" name="T-FORBID-ACME"><failure message="preset_waivers waives T-FORBID-ACME, which accepted no violation in any graph this step checked.">'
+            check "in a suite of its own" file_has "${CASE}/out/junit/tree-forbid.xml" '<testsuite name="tree-forbid-waivers" tests="1" failures="1" skipped="0">'
+            ;;
+    esac
+done
+check "a rule nothing in the graph matches is passed" json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-FORBID-ACME") | .status' passed
+
+# Several manifests: a waiver used in one isn't unused.
+tree_case
+mkdir -p "${CASE}/work/a" "${CASE}/work/b"
+for m in a b; do
+    echo "[package]" > "${CASE}/work/${m}/Cargo.toml"
+    echo "# lockfile" > "${CASE}/work/${m}/Cargo.lock"
+done
+tree_output graph-a.txt "0a v0.1.0 (${CASE}/work/a)|" "1acme v1.0.0|"
+tree_output graph-b.txt "0b v0.1.0 (${CASE}/work/b)|" "1serde v1.0.200|std"
+tree_answer "* --manifest-path a/Cargo.toml *" graph-a.txt
+tree_answer "* --manifest-path b/Cargo.toml *" graph-b.txt
+run tree_forbid.sh PARAM_PRESET=test-a "PARAM_MANIFEST_PATHS=a/Cargo.toml b/Cargo.toml" "PARAM_PRESET_WAIVERS=T-FORBID-ACME via a: the a tool only" \
+    PARAM_UNUSED_WAIVERS=deny PARAM_RUN_RECORD=true
+check "a waiver used in one manifest's graph is used" succeeded
+check "the index counts what each waived" json_is "${CASE}/out/tree-forbid.json" '[.selections[] | "\(.slug)=\(.waived)"] | join(" ")' "a=1 b=0"
+check "and each report says whether it used the waiver there" json_is "${CASE}/out/tree-forbid-b.json" '.waivers[0].used' false
+check "the run record says it was used" json_is "${CASE}/out/tree-forbid.run-record.json" '.preset.waivers[0].used' true
+
+# A skipped selection judges no waiver.
+tree_case
+tree_output server.txt "0server v0.1.0 (${CASE}/work)|" "1http v1.0.0|"
+tree_answer '* -p server *' server.txt
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_WORKSPACE=true PARAM_ONLY_IF_REACHABLE=index PARAM_ONLY_IF_REACHABLE_FROM=server \
+    STUB_MEMBERS=. "PARAM_PRESET_WAIVERS=T-FORBID-ACME: test double" PARAM_UNUSED_WAIVERS=deny PARAM_RUN_RECORD=true PARAM_JUNIT=true
+check "a skipped check with a preset is skipped" succeeded
+check "without calling its waivers unused" not_said "accepted no violation"
+check "its rules are skipped" json_is "${CASE}/out/tree-forbid.json" '[.rules[].status] | unique | join(" ")' skipped
+check "and JUnit says why" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-a" name="T-FORBID-ACME"><skipped message="index is not in the graph of server, so the check does not apply"/>'
+check "the run record doesn't say whether the waiver was used" json_is "${CASE}/out/tree-forbid.run-record.json" '"\(.outcome) \(.preset.waivers[0].used)"' "skipped null"
+
+begin "tree_forbid: coverage between rules"
+# client's rule covers the T-C-PRIM-* rules, and nothing else: backend
+# beneath it is another rule's violation, waiver or not.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1client v1.0.0|" "2backend v1.0.0|" "3rng v0.1.0|" "2hashy v0.1.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=T-C-CLIENT: reviewed" PARAM_RUN_RECORD=true
+check "a waiver of one rule doesn't accept another rule's violation beneath it" failed
+check "which is reported" said "forbidden: backend@1.0.0 (T-C-BACKEND), reached by work v0.1.0 -> client v1.0.0 -> backend v1.0.0"
+check "and not as covered" not_said "covered, only beneath client@1.0.0: backend"
+check "the waiver accepts its own rule's package" said "waived: client@1.0.0 (T-C-CLIENT): reviewed"
+REPORT="${CASE}/out/tree-forbid.json"
+check "and covers the rules its covers names, beneath it" json_is "${REPORT}" \
+    '[.covered[] | "\(.package) \(.rule) \(.covered_by | map("\(.package)=\(.rule)") | join(","))"] | join("; ")' \
+    "hashy@0.1.0 T-C-PRIM-HASH client@1.0.0=T-C-CLIENT; rng@0.1.0 T-C-PRIM-RNG client@1.0.0=T-C-CLIENT"
+check "each rule's status" json_is "${REPORT}" '[.rules[] | select(.id | test("CLIENT|BACKEND|PRIM")) | "\(.id)=\(.status)"] | join(" ")' \
+    "T-C-CLIENT=waived T-C-BACKEND=failed T-C-PRIM-HASH=covered T-C-PRIM-RNG=covered"
+check "the summary counts only the uncovered violation" said "breaks 1 rule(s) of preset test-c (revision 1, strict tier), with 1 violation(s)."
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1backend v1.0.0|" "2hashy v0.1.0|" "3rng v0.1.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_PRESET_TIER=strict
+check "a rule without covers covers only its own: what backend brings in is reported" \
+    said "forbidden: hashy@0.1.0 (T-C-PRIM-HASH), reached by work v0.1.0 -> backend v1.0.0 -> hashy v0.1.0"
+check "while a rule whose covers names another covers it" said "covered, only beneath hashy@0.1.0: rng@0.1.0 (T-C-PRIM-RNG)"
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=T-C-BACKEND: reviewed"
+check "so waiving backend leaves hashy failing" said "forbidden: hashy@0.1.0 (T-C-PRIM-HASH)"
+check "with backend waived" said "waived: backend@1.0.0 (T-C-BACKEND): reviewed"
+
+# A workspace member that another member also depends on is a root of the
+# graph: a waiver scoped with via to its dependents doesn't accept it.
+tree_case
+mkdir -p "${CASE}/work/acme"
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|" "1acme v0.1.0 (${CASE}/work/acme)|" "" "0acme v0.1.0 (${CASE}/work/acme)|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_WORKSPACE=true "STUB_MEMBERS=. acme" "PARAM_PRESET_WAIVERS=T-FORBID-ACME via work: only work's use"
+check "a via waiver doesn't accept a package that is also a root" said "forbidden: path:acme@0.1.0 (T-FORBID-ACME)"
+check "saying why" said "    not waived: the waiver for T-FORBID-ACME covers it only via work, but it is also a root of the graph."
+check "the report says so" json_is "${CASE}/out/tree-forbid.json" '.violations[] | select(.rule == "T-FORBID-ACME") | .waiver_gap.root' true
+run tree_forbid.sh PARAM_PRESET=test-a PARAM_WORKSPACE=true "STUB_MEMBERS=. acme" "PARAM_PRESET_WAIVERS=T-FORBID-ACME: a vendored copy"
+check "a waiver without via does" said "waived: path:acme@0.1.0 (T-FORBID-ACME): a vendored copy"
+
+# The same name and version from two sources are two packages: what the
+# path copy brings in isn't the registry copy's.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1client v1.0.0 (${CASE}/work/vendor/client)|" "2hashy v0.1.0|" \
+    "1client v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_PRESET_TIER=strict
+check "a package beneath one source's copy belongs to that copy" said "covered, only beneath path:client@1.0.0: hashy@0.1.0 (T-C-PRIM-HASH)"
+check "not to the other's" not_said "covered, only beneath client@1.0.0:"
+
+begin "tree_forbid: review and evidence"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1dbclient v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_JUNIT=true
+check "a review rule fails the step" failed
+check "saying it needs review" said "review: dbclient@1.0.0 (T-C-REVIEW), reached by work v0.1.0 -> dbclient v1.0.0"
+check "and what to decide" said "    fix: Decide whether it logs in with a password."
+check "the error says review" said "ERROR: T-C-REVIEW (review): dbclient hashes passwords when it has one. Found: dbclient@1.0.0."
+check "and JUnit" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-c" name="T-C-REVIEW"><failure message="Review: dbclient hashes passwords when it has one. Found: dbclient@1.0.0.">'
+run tree_forbid.sh PARAM_PRESET=test-c "PARAM_PRESET_WAIVERS=T-C-REVIEW: client certificates only"
+check "a waiver records the decision" succeeded
+check "listing it" said "waived: dbclient@1.0.0 (T-C-REVIEW): client certificates only"
+
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1module-sys v1.0.0|" "2hashy v0.1.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_RUN_RECORD=true PARAM_JUNIT=true
+check "an evidence rule doesn't fail the step" succeeded
+check "listing what it found" said "evidence: module-sys@1.0.0 (T-C-EVIDENCE), reached by work v0.1.0 -> module-sys v1.0.0"
+check "and what to show" said "    show: That the binary links the certified module."
+check "with a warning" said "WARN: T-C-EVIDENCE needs evidence from outside the graph (module-sys@1.0.0): what to show is in the log above."
+check "and in the summary" said "Evidence from outside the graph is still needed for T-C-EVIDENCE."
+REPORT="${CASE}/out/tree-forbid.json"
+check "the report lists it as evidence, not a violation" json_is "${REPORT}" '"\(.violations | length) \(.evidence | map(.package) | join(","))"' "0 module-sys@1.0.0"
+check "with the rule's status" json_is "${REPORT}" '.rules[] | select(.id == "T-C-EVIDENCE") | "\(.status) \(.evidence)"' "evidence-required 1"
+check "JUnit skips it, saying what to show" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-c" name="T-C-EVIDENCE"><skipped message="evidence required: The graph does not show which module module-sys links. Found: module-sys@1.0.0. Show: That the binary links the certified module."/>'
+check "the run record counts it" json_is "${CASE}/out/tree-forbid.run-record.json" '"\(.outcome) \(.counts.evidence) \(.counts.violations)"' "passed 1 0"
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_PRESET_TIER=strict
+check "an evidence rule covers nothing: a strict rule's package beneath it is reported" said "forbidden: hashy@0.1.0 (T-C-PRIM-HASH)"
+run tree_forbid.sh PARAM_PRESET=test-c "PARAM_PRESET_WAIVERS=T-C-EVIDENCE: the release's build log, kept with it"
+check "a waiver records where the evidence is" said "waived: module-sys@1.0.0 (T-C-EVIDENCE): the release's build log, kept with it"
+check "with no warning" not_said "needs evidence"
+check "and the rule waived" json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-C-EVIDENCE") | .status' waived
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1serde v1.0.200|std"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c
+check "an evidence rule with nothing to find doesn't apply" json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-C-EVIDENCE") | .status' not-applicable
+# unresolved_evidence deny, for a release gate: evidence no waiver records
+# fails the step.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1module-sys v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_UNRESOLVED_EVIDENCE=deny PARAM_RUN_RECORD=true PARAM_JUNIT=true
+check "unresolved_evidence deny fails the step on evidence no waiver records" failed
+check "with an error for the rule" said "ERROR: T-C-EVIDENCE needs evidence from outside the graph (module-sys@1.0.0): what to show is in the log above."
+check "saying why it failed" \
+    said "ERROR: Evidence from outside the graph is still needed for T-C-EVIDENCE, and unresolved_evidence is deny: waive each rule with where its evidence is kept."
+check "the rule still asks for evidence" json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-C-EVIDENCE") | .status' evidence-required
+check "JUnit fails its case" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    '<testcase classname="tree-forbid.preset.test-c" name="T-C-EVIDENCE"><failure message="evidence required: The graph does not show which module module-sys links. Found: module-sys@1.0.0. Show: That the binary links the certified module.">'
+check "the run record says findings" json_is "${CASE}/out/tree-forbid.run-record.json" '"\(.outcome) \(.counts.evidence) \(.counts.violations)"' "findings 1 0"
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_UNRESOLVED_EVIDENCE=deny PARAM_REPORT_ONLY=true PARAM_RUN_RECORD=true
+check "with report_only it passes" succeeded
+check "warning" said "WARN: T-C-EVIDENCE needs evidence from outside the graph (module-sys@1.0.0)"
+check "and the run record says findings-reported" json_is "${CASE}/out/tree-forbid.run-record.json" .outcome findings-reported
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_UNRESOLVED_EVIDENCE=deny "PARAM_PRESET_WAIVERS=T-C-EVIDENCE: the release's build log, kept with it"
+check "a waiver that records where the evidence is passes it" succeeded
+
+begin "tree_forbid: versions and pre-releases"
+# T-C-RC forbids rcpkg >=1.0.0-rc.2, <1.0.0, and T-C-OLD oldpkg <1.0.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rcpkg v1.0.0-rc.10|" "1rcpkg v1.0.0-rc.1|" "1rcpkg v1.0.0-alpha|" "1rcpkg v1.0.0|" \
+    "1oldpkg v1.0.0-beta.1|" "1oldpkg v1.0.0+build.5|" "1oldpkg v0.9.9|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c
+check "numeric pre-release identifiers compare as numbers: rc.10 is after rc.2" said "forbidden: rcpkg@1.0.0-rc.10 (T-C-RC)"
+check "rc.1 is before it" not_said "rcpkg@1.0.0-rc.1 "
+check "alpha is before rc" not_said "rcpkg@1.0.0-alpha"
+check "and a release is after its pre-releases" not_said "forbidden: rcpkg@1.0.0 "
+check "a pre-release is before its release: 1.0.0-beta.1 is below 1.0" said "forbidden: oldpkg@1.0.0-beta.1 (T-C-OLD)"
+check "build metadata doesn't count: 1.0.0+build.5 is 1.0.0" not_said "oldpkg@1.0.0+build.5"
+check "an older release is found" said "forbidden: oldpkg@0.9.9 (T-C-OLD)"
+
+begin "tree_forbid: the graph a preset checks"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1serde v1.0.200|std"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-c
+check "a preset on every target and dev-dependencies warns that it can find code that doesn't ship" \
+    said "WARN: The preset checks every target (target: all), dev-dependencies included, so it can find code that doesn't ship."
+check "saying how to check a release" said "WARN: For release evidence, run it once per delivered target (such as target: x86_64-unknown-linux-gnu), with edges: no-dev and the release's features."
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_TARGET=x86_64-unknown-linux-gnu
+check "one target with dev-dependencies warns too" said "WARN: The preset checks target x86_64-unknown-linux-gnu, dev-dependencies included, so it can find code that doesn't ship."
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_TARGET=all PARAM_EDGES=no-dev
+check "every target without them too" said "WARN: The preset checks every target (target: all), so it can find code that doesn't ship."
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_TARGET=x86_64-unknown-linux-gnu PARAM_EDGES=no-dev
+check "one target without dev-dependencies doesn't" not_said "WARN: The preset checks"
+run tree_forbid.sh PARAM_PRESET=test-c PARAM_TARGET= "PARAM_EDGES=normal,build"
+check "nor does the host's target with edges that leave dev out" not_said "WARN: The preset checks"
+run tree_forbid.sh PARAM_FORBIDDEN_PACKAGES=acme
+check "the parameters alone don't warn" not_said "WARN: The preset checks"
+
+begin "tree_forbid: preset parameters it refuses"
+# refuses MESSAGE SETTING...: tree_forbid with preset test-a and SETTINGs
+# stops with ERROR: MESSAGE, before cargo tree runs.
+refuses() {
+    local message=$1
+    shift
+    tree_case
+    tree_graph
+    tree_answer '*' graph.txt
+    run tree_forbid.sh PARAM_PRESET=test-a "$@"
+    check "refuses $*" said "ERROR: ${message}"
+    check "before running cargo tree" not_called_with cargo tree
+}
+refuses "preset must be one of test-a, test-b, test-c, or empty, not 'nope'." PARAM_PRESET=nope
+refuses "preset_tier must be standard or strict, not 'paranoid'." PARAM_PRESET_TIER=paranoid
+refuses "unused_waivers must be allow, warn or deny, not 'off'." PARAM_UNUSED_WAIVERS=off
+refuses "unresolved_evidence must be warn or deny, not 'allow'." PARAM_UNRESOLVED_EVIDENCE=allow
+refuses "preset_tier is strict, but preset is empty." PARAM_PRESET= PARAM_PRESET_TIER=strict
+refuses "preset_waivers is set, but preset is empty." PARAM_PRESET= "PARAM_PRESET_WAIVERS=T-FORBID-ACME: x"
+refuses "forbidden_packages, forbidden_features and preset are all empty" PARAM_PRESET=
+refuses "preset_waivers takes one waiver a line" "PARAM_PRESET_WAIVERS=T-FORBID-ACME acme is fine"
+refuses "preset_waivers waives T-NOPE, which is not a rule of any preset." "PARAM_PRESET_WAIVERS=T-NOPE: x"
+refuses "preset_waivers waives T-B-ALT, which is not a rule of preset test-a" "PARAM_PRESET_WAIVERS=T-B-ALT: x"
+refuses "preset_waivers waives T-STRICT-PROC-MACRO, a strict-tier rule, but preset_tier is standard" "PARAM_PRESET_WAIVERS=T-STRICT-PROC-MACRO: x"
+refuses "preset_waivers waives T-FORBID-ACME without a reason." "PARAM_PRESET_WAIVERS=T-FORBID-ACME:   "
+refuses "preset_waivers waives T-FORBID-ACME twice." "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME: one' 'T-FORBID-ACME via work: two')"
+refuses "preset_waivers scopes T-REQUIRE-GUARD with via" "PARAM_PRESET_WAIVERS=T-REQUIRE-GUARD via work: x"
+refuses "preset_waivers' via takes crate names" "PARAM_PRESET_WAIVERS=T-FORBID-ACME via a/b: x"
+refuses "The preset catalog was not loaded" SCRIPT_TREE_PRESETS_JSON=
+refuses "The preset catalog was not loaded" "SCRIPT_TREE_PRESETS_JSON={}"
+refuses "The shared helpers were not loaded" SCRIPT_TREE_RULES_LIB=
+
+begin "tree_forbid: the orb's FIPS presets"
+set_default "SCRIPT_TREE_PRESETS_JSON=${SCRIPT_TREE_PRESETS_JSON}"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.46|aws_lc_rs,ring,std" \
+    "2aws-lc-rs v1.19.0|aws-lc-sys,prebuilt-nasm" "3aws-lc-sys v0.47.0|prebuilt-nasm" "2ring v0.17.14|" \
+    "1sqlx v0.9.1|default" "2sqlx-core v0.9.1|_tls-rustls-ring-webpki" "3rustls v0.23.46|aws_lc_rs,ring,std (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_RUN_RECORD=true
+check "fips-aws-lc fails rustls with ring and a non-FIPS aws-lc-rs" failed
+check "for ring" said "ERROR: FIPS-BACKEND-RING: "
+check "with the note for a client above it" said "    note (sqlx, sqlx-core): sqlx's tls-rustls feature means tls-rustls-ring: use tls-rustls-aws-lc-rs instead."
+check "for aws-lc-rs without fips" said "missing: aws-lc-rs@1.19.0 without feature fips (FIPS-BUILD-AWS-LC-RS)"
+check "and rustls without fips" said "missing: rustls@0.23.46 without feature fips (FIPS-BUILD-RUSTLS)"
+check "pointing at the rule reference" said "docs/presets.md"
+check "the run record names the catalog the orb ships" json_is "${CASE}/out/tree-forbid.run-record.json" '.preset.catalog_sha256' \
+    "$(sha256sum "${SCRIPTS}/lib/tree_presets.json" | awk '{ print $1 }')"
+for module in "aws-lc-rs v1.17.4|aws-lc-sys,fips,prebuilt-nasm" "aws-lc-rs v1.19.0|aws-lc-sys,fips,prebuilt-nasm"; do
+    tree_case
+    fips_sys=$([[ "${module}" == *1.17.4* ]] && echo "aws-lc-fips-sys v0.13.17" || echo "aws-lc-fips-sys v0.14.4")
+    tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std" \
+        "2${module}" "3${fips_sys}|default,fips" "3aws-lc-sys v0.47.0|prebuilt-nasm"
+    tree_answer '*' graph.txt
+    run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_JUNIT=true
+    check "fips-aws-lc passes rustls on aws-lc-rs with fips (${fips_sys})" succeeded
+    check "saying so" said "Passed: cargo tree's graph breaks no rule of preset fips-aws-lc (revision "
+    check "and asking which module the build links, which the graph can't show" \
+        said "evidence: ${fips_sys/ v/@} (FIPS-EVIDENCE-AWS-LC-MODULE)"
+    check "with a warning" said "WARN: FIPS-EVIDENCE-AWS-LC-MODULE needs evidence from outside the graph (${fips_sys/ v/@})"
+done
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_WAIVERS=FIPS-EVIDENCE-AWS-LC-MODULE: the release's build log shows the certified module"
+check "a waiver records where that evidence is" said "waived: aws-lc-fips-sys@0.14.4 (FIPS-EVIDENCE-AWS-LC-MODULE): the release's build log shows the certified module"
+check "with no warning" not_said "needs evidence"
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "which fips-openssl fails" failed
+check "for AWS-LC, once, with the crates beneath it covered" \
+    said "covered, only beneath aws-lc-rs@1.19.0: aws-lc-fips-sys@0.14.4 (FIPS-BACKEND-AWS-LC), aws-lc-sys@0.47.0 (FIPS-BACKEND-AWS-LC)"
+check "naming the rule" said "ERROR: FIPS-BACKEND-AWS-LC: "
+check "an AWS-LC rule's evidence isn't asked for under fips-openssl" not_said "FIPS-EVIDENCE-AWS-LC-MODULE"
+
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1openssl v0.10.82|default" "2openssl-sys v0.9.118|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "fips-openssl passes the openssl crate" succeeded
+check "asking for the FIPS provider's evidence" said "evidence: openssl-sys@0.9.118 (FIPS-EVIDENCE-OPENSSL-PROVIDER)"
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "which fips-aws-lc forbids" said "forbidden: openssl@0.10.82 (FIPS-BACKEND-OPENSSL)"
+check "with openssl-sys covered by the same rule" said "covered, only beneath openssl@0.10.82: openssl-sys@0.9.118 (FIPS-BACKEND-OPENSSL)"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1native-tls v0.2.18|" "2openssl v0.10.82|default" "3openssl-sys v0.9.118|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "native-tls's rule covers the OpenSSL beneath it, as its covers says" \
+    said "covered, only beneath native-tls@0.2.18: openssl@0.10.82 (FIPS-BACKEND-OPENSSL), openssl-sys@0.9.118 (FIPS-BACKEND-OPENSSL)"
+check "reporting native-tls" said "breaks 1 rule(s) of preset fips-aws-lc"
+
+# The same crate version from two sources: only the registry copy enables
+# private, so what the path copy brings in is no covered finding of it.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1cookie v0.18.1 (${CASE}/work/vendor/cookie)|" "2sha2 v0.11.2|" \
+    "1cookie v0.18.1|private"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "a package beneath the copy without the feature isn't covered by the copy with it" \
+    said "forbidden: sha2@0.11.2 (FIPS-PRIMITIVE-HASH), reached by work v0.1.0 -> cookie v0.18.1 -> sha2 v0.11.2"
+check "so the cookie waiver doesn't pass it" failed
+
+# One package in two feature contexts (resolver 2 builds a build
+# dependency apart from the normal one): only the normal cookie enables
+# private, so what the build cookie brings in isn't covered by it.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1cookie v0.18.1|private" "1helper v0.1.0|" "2cookie v0.18.1|" "3sha2 v0.11.2|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "a package beneath a context without the feature isn't covered by the context with it" \
+    said "forbidden: sha2@0.11.2 (FIPS-PRIMITIVE-HASH), reached by work v0.1.0 -> helper v0.1.0 -> cookie v0.18.1 -> sha2 v0.11.2"
+check "so the cookie waiver doesn't pass it" failed
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1cookie v0.18.1|private" "2sha2 v0.11.2|" "1helper v0.1.0|" "2cookie v0.18.1|private (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "while beneath the context with it, it is covered, wherever that context repeats" succeeded
+check "listing it" said "covered, only beneath cookie@0.18.1: sha2@0.11.2 (FIPS-PRIMITIVE-HASH)"
+
+# A correct AWS-LC FIPS graph with a provider extension beside it: rustls-ccm
+# adds AES-CCM cipher suites from RustCrypto, and a provider taken from git
+# counts by its name.
+for extra in "rustls-ccm" "rustls-wolfcrypt-provider"; do
+    tree_case
+    lines=("0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std" "2aws-lc-rs v1.19.0|aws-lc-sys,fips,prebuilt-nasm"
+        "3aws-lc-fips-sys v0.14.4|default,fips")
+    if [[ "${extra}" == rustls-ccm ]]; then
+        lines+=("1rustls-ccm v0.2.1|" "2aes v0.9.4|" "2ccm v0.6.0|" "2rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std (*)")
+    else
+        lines+=("1rustls-wolfcrypt-provider v0.1.0 (https://github.com/wolfSSL/rustls-wolfcrypt-provider#0123abcd)|"
+            "2wolfssl-wolfcrypt v3.0.0 (https://github.com/wolfSSL/wolfssl#89abcdef)|aead" "2rustls v0.23.46|aws-lc-rs,aws_lc_rs,fips,std (*)")
+    fi
+    tree_output graph.txt "${lines[@]}"
+    tree_answer '*' graph.txt
+    for tier in standard strict; do
+        run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_TIER=${tier}" \
+            "PARAM_PRESET_WAIVERS=FIPS-EVIDENCE-AWS-LC-MODULE: the build log shows the certified module" PARAM_UNRESOLVED_EVIDENCE=deny
+        check "fips-aws-lc at the ${tier} tier fails a correct FIPS graph with ${extra} beside it" failed
+        if [[ "${extra}" == rustls-ccm ]]; then
+            check "naming the provider extension" said "forbidden: rustls-ccm@0.2.1 (FIPS-BACKEND-RUSTLS-PROVIDERS)"
+            if [[ "${tier}" == strict ]]; then
+                check "with its RustCrypto ciphers covered by it" said "covered, only beneath rustls-ccm@0.2.1: aes@0.9.4 (FIPS-PRIMITIVE-SYMMETRIC), ccm@0.6.0 (FIPS-PRIMITIVE-SYMMETRIC)"
+            fi
+        else
+            check "naming the provider from git" said "forbidden: git:rustls-wolfcrypt-provider@0.1.0 (FIPS-BACKEND-RUSTLS-PROVIDERS)"
+            check "and the wolfCrypt library beneath it, which no rule above it covers" said "forbidden: git:wolfssl-wolfcrypt@3.0.0 (FIPS-BACKEND-OTHER)"
+        fi
+    done
+done
+
+# Cross-compiling, cargo builds a package for the host (here, beneath the
+# cookie build dependency) and for the target as two nodes, with the same
+# features but each with its own dependencies: sha2 is only beneath the host
+# bridge, so beneath cookie, and the target bridge's edges aren't the host's.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1bridge v1.0.0|" "1cookie v0.18.1|private" "2bridge v1.0.0|" "3sha2 v0.11.2|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "two nodes of one package with the same features keep their own dependencies" succeeded
+check "so what only the host one brings in is covered by the package above it" said "covered, only beneath cookie@0.18.1: sha2@0.11.2 (FIPS-PRIMITIVE-HASH)"
+# And a repeated node, which cargo prints without its dependencies, has those
+# of the node it repeats.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1bridge v1.0.0|" "2sha2 v0.11.2|" "1cookie v0.18.1|private" "2bridge v1.0.0| (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-COOKIES: reviewed"
+check "a repeated node's dependencies are those it repeats: sha2 is reached outside cookie" said "forbidden: sha2@0.11.2 (FIPS-PRIMITIVE-HASH), reached by work v0.1.0 -> bridge v1.0.0 -> sha2 v0.11.2"
+
+# A waived client's rule covers the pure-Rust primitives beneath it, never
+# another library: ring beneath russh or mongodb is ring's violation.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1russh v0.65.4|default,ring" "2ring v0.17.14|" "3getrandom v0.2.16|" \
+    "2sha2 v0.11.2|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-PROTOCOL-SSH: reviewed with the assessor"
+check "waiving russh doesn't accept the ring beneath it" failed
+check "which is reported as ring's" said "forbidden: ring@0.17.14 (FIPS-BACKEND-RING), reached by work v0.1.0 -> russh v0.65.4 -> ring v0.17.14"
+check "while russh's primitives are covered by its waiver" said "covered, only beneath russh@0.65.4: "
+check "sha2 among them" said "sha2@0.11.2 (FIPS-PRIMITIVE-HASH)"
+check "only ring breaks a rule" said "breaks 1 rule(s) of preset fips-aws-lc"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1mongodb v3.10.2|default,rustls-tls" "2rustls v0.23.46|aws_lc_rs,fips,ring,std" \
+    "3aws-lc-rs v1.19.0|aws-lc-sys,fips" "4aws-lc-fips-sys v0.14.4|default,fips" "3ring v0.17.14|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "the mongodb driver needs review" said "review: mongodb@3.10.2 (FIPS-AUTH-MONGODB)"
+check "which fails the step until a waiver records it" said "ERROR: FIPS-AUTH-MONGODB (review): "
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_WAIVERS=$(printf '%s\n' \
+    'FIPS-AUTH-MONGODB: X.509 authentication only' 'FIPS-EVIDENCE-AWS-LC-MODULE: the build log')"
+check "waiving the mongodb driver doesn't accept the ring beneath it" failed
+check "which is reported as ring's" said "forbidden: ring@0.17.14 (FIPS-BACKEND-RING), reached by work v0.1.0 -> mongodb v3.10.2 -> rustls v0.23.46 -> ring v0.17.14"
+check "with the driver waived" said "waived: mongodb@3.10.2 (FIPS-AUTH-MONGODB): X.509 authentication only"
+check "and no error for it" not_said "ERROR: FIPS-AUTH-MONGODB"
 
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-expect PARAM_INVERT= PARAM_DEPTH=1 PARAM_EXPECTED= PARAM_IF_ABSENT=fail)
 
@@ -2965,7 +3510,8 @@ json_size() { jq -c "$2" "$1" | wc -c; }
 # unexpected packages each pass the limit on their own.
 LONG=$(printf -- '-%079d' 0)
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-forbid PARAM_FORBIDDEN_PACKAGES= PARAM_FORBIDDEN_FEATURES=
-    PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM=)
+    PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM= PARAM_PRESET= PARAM_PRESET_TIER=standard PARAM_PRESET_WAIVERS=
+    PARAM_UNUSED_WAIVERS=warn PARAM_UNRESOLVED_EVIDENCE=warn)
 tree_case
 big_graph graph.txt "work v0.1.0 (${CASE}/work)"$'\tdefault' 2000 "${LONG}" 4
 tree_answer '*' graph.txt
@@ -3024,7 +3570,8 @@ check "and the run record says passed" json_is "${CASE}/out/tree-expect.run-reco
 # The run record's inputs and reports grow with the workspace: 600 members,
 # with long paths, make a list of inputs over the limit.
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-forbid PARAM_FORBIDDEN_PACKAGES= PARAM_FORBIDDEN_FEATURES=
-    PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM=)
+    PARAM_ONLY_IF_REACHABLE= PARAM_ONLY_IF_REACHABLE_FROM= PARAM_PRESET= PARAM_PRESET_TIER=standard PARAM_PRESET_WAIVERS=
+    PARAM_UNUSED_WAIVERS=warn PARAM_UNRESOLVED_EVIDENCE=warn)
 tree_case
 MEMBERS=""
 for ((i = 1; i <= 600; i++)); do
