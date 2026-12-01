@@ -48,7 +48,7 @@ bash tests/run_command.sh audit working_dir=tests/fixtures/app no_fetch=true
 - `scripts/lib/tree_rules.sh` - `tree_forbid`'s rule engine (`RS_RULES_JQ`, after `RS_TREE_JQ`), preset loading and waivers. Same rules as the main library.
 - `scripts/lib/tree_presets.json` - The preset catalog (see Presets below), passed as `SCRIPT_TREE_PRESETS_JSON`. Ends in one newline.
 - `scripts/lib/rust_security.sh` - Helpers shared by the command scripts, passed to each step as `SCRIPT_RUST_SECURITY_LIB: << include(scripts/lib/rust_security.sh) >>` and `eval`ed after a check that it is set. Only defines functions; no `set` line.
-- `examples/` - Usage examples, pinned to the orb's current version
+- `examples/` - Usage examples, pinned to the orb's current version: `tests/wiring_test.sh` fails unless every example and every orb and action reference in the README pins the README's orb version (`@vX.Y.Z` for actions), so bump them together before a release tag
 - `../docs/presets.md` - The presets' rule reference, generated from the catalog by `tests/presets_doc.sh`; the log links to it.
 - `../schemas/run-record.v1.json` - The run record's JSON Schema. Its URL is in every run record, so fields are only ever added within v1.
 - `../actions/<command>/action.yml` - The GitHub Action for each command (see below).

@@ -14,7 +14,10 @@
 #     only when junit is true;
 #   - the install command offers every tool there is an install_<tool>
 #     command for, with that command's default version;
-#   - the README documents every command, and names each install_<tool>.
+#   - the README documents every command, and names each install_<tool>;
+#   - every orb and action reference in the README and the examples pins the
+#     same version: the README's orb reference (v-prefixed for the actions,
+#     whose refs are the release tags).
 #
 # Run from a checkout:
 #   bash tests/wiring_test.sh
@@ -154,8 +157,26 @@ for yml in src/commands/install_*.yml; do
     fi
 done
 
+# One version everywhere a user copies a reference from.
+VERSION=$(grep -oE 'juburr/rust-security-orb@[0-9]+\.[0-9]+\.[0-9]+' README.md | head -n 1 | cut -d @ -f 2 || true)
+if [[ -z "${VERSION}" ]]; then
+    fail "the README pins no orb version (juburr/rust-security-orb@X.Y.Z)"
+fi
+while IFS= read -r found; do
+    file=${found%%:*}
+    ref=${found#*:}
+    if [[ "${ref}" == */actions/* ]]; then
+        want="v${VERSION}"
+    else
+        want=${VERSION}
+    fi
+    if [[ "${ref##*@}" != "${want}" ]]; then
+        fail "${file} pins ${ref}, not @${want}: every reference pins the README's orb version, ${VERSION}"
+    fi
+done < <(grep -oHE 'juburr/rust-security-orb(/actions/[a-z0-9_]+)?@v?[0-9]+\.[0-9]+\.[0-9]+' README.md src/examples/*.yml)
+
 if [[ "${FAILURES}" -gt 0 ]]; then
     echo "${FAILURES} failure(s)"
     exit 1
 fi
-echo "ok: every command passes every parameter its scripts read, uses every parameter it declares, and stores its reports"
+echo "ok: every command passes every parameter its scripts read, uses every parameter it declares, and stores its reports; every reference pins ${VERSION}"
