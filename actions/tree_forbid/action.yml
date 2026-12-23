@@ -112,9 +112,9 @@ inputs:
   preset:
     description: >
       Also check the rules of a preset the orb ships: fips-aws-lc (cryptography from AWS-LC's FIPS
-      module, through aws-lc-rs and rustls with their fips features) or fips-openssl (the
-      system's OpenSSL with its FIPS provider, through the openssl crate, native-tls or a rustls
-      provider built on OpenSSL). Each rule has an ID, such as FIPS-BACKEND-RING, and every
+      module, through aws-lc-rs and rustls with their fips features, or the openssl crate with
+      aws-lc-fips) or fips-openssl (the system's OpenSSL with its FIPS provider, through the
+      openssl crate, native-tls or a rustls provider built on OpenSSL). Each rule has an ID, such as FIPS-BACKEND-RING, and every
       violation is reported with why it matters and how to fix it; docs/presets.md lists them.
       Review rules flag crates whose use the graph can't judge, and fail until fixed or waived;
       evidence rules say what to show from outside the graph, such as which
@@ -136,13 +136,17 @@ inputs:
   preset_waivers:
     description: >
       Violations of the preset's rules to accept, the decision a review rule needs, or where the
-      evidence an evidence rule asks for is kept, one waiver a line: RULE-ID: reason, or RULE-ID
-      via PACKAGE[, PACKAGE...]: reason, which accepts a violating package only when every
-      package that depends on it directly is one via names (wildcards * and ?) and it isn't a
-      root of the graph. Blank lines and lines starting with # are skipped, and the text is
-      taken as written. A waived violation
-      passes, and the JSON report, JUnit and run record list it with its reason. A waiver of a
-      rule the preset doesn't check at its tier, or without a reason, fails the step.
+      evidence an evidence rule asks for is kept, one waiver a line: RULE-ID: reason. After the
+      rule's ID, for PACKAGE[@VERSION][, ...] limits a waiver to the packages it names (wildcards
+      * and ? in a name; the version exactly as the log prints it), and via PACKAGE[, ...] accepts
+      a package only when every package that breaks the rule by depending on it directly is one
+      via names and it isn't a root of the graph; with both, for comes first. A rule can have
+      several waivers, each with its own for. FIPS-EVIDENCE-AWS-LC-MODULE's evidence holds for one
+      version, so its waiver must name it: FIPS-EVIDENCE-AWS-LC-MODULE for
+      aws-lc-fips-sys@VERSION: reason. Blank lines and lines starting with # are skipped, and the
+      text is taken as written. A waived violation passes, and the JSON report, JUnit and run
+      record list it with its reason. A waiver of a rule the preset doesn't check at its tier, or
+      without a reason, fails the step.
     default: ""
   report_name:
     description: >

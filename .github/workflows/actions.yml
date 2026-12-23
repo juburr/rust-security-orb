@@ -609,13 +609,25 @@ jobs:
         with:
           working_dir: tests/fixtures/crypto
           preset: fips-aws-lc
+          features: openssl-aws-lc-fips sigv4-fips
+          edges: no-dev
+          target: x86_64-unknown-linux-gnu
+          junit: true
+          run_record: true
+          store_artifacts: false
+          report_name: preset-on-module
+          output_dir: ${{ runner.temp }}/reports/graph
+      - uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-aws-lc
           features: fips openssl
           edges: no-dev
           target: x86_64-unknown-linux-gnu
           preset_waivers: |
             # openssl and openssl-sys, only where the fixture and openssl link them.
             FIPS-BACKEND-OPENSSL via rso-crypto-fixture, openssl: a test of waivers on a real graph
-            FIPS-EVIDENCE-AWS-LC-MODULE: a test fixture, which ships nothing
+            FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.4: a test fixture, which ships nothing
           unused_waivers: deny
           junit: true
           run_record: true
@@ -663,6 +675,8 @@ jobs:
           grep -q '<testcase classname="tree-forbid.preset.fips-aws-lc" name="FIPS-BUILD-AWS-LC-RS"></testcase>' junit/preset-fips-aws-lc.xml
           jq -e '.verdict == "passed" and .preset.name == "fips-openssl"
             and ([.evidence[] | "\(.rule) \(.package | split("@")[0])"] == ["FIPS-EVIDENCE-OPENSSL-PROVIDER openssl-sys"])' preset-fips-openssl.json
+          jq -e '.verdict == "passed" and .violations == [] and ([.evidence[].package | split("@")[0]] == ["aws-lc-fips-sys"])
+            and ([.nodes[].name] | index("openssl-sys") and index("aws-sigv4"))' preset-on-module.json
           jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-BACKEND-OPENSSL", "FIPS-EVIDENCE-AWS-LC-MODULE"]
             and ([.waived[].package | split("@")[0]] | sort) == ["aws-lc-fips-sys", "openssl"] and ([.covered[].package | split("@")[0]]) == ["openssl-sys"]
             and .evidence == []' preset-waived.json
@@ -705,6 +719,20 @@ jobs:
           run_record: true
           store_artifacts: false
           output_dir: ${{ runner.temp }}/failing/preset-evidence-deny
+      - name: Check fips-aws-lc with an evidence waiver for another version, which must fail
+        id: preset-evidence-version
+        continue-on-error: true
+        uses: ./actions/tree_forbid
+        with:
+          working_dir: tests/fixtures/crypto
+          preset: fips-aws-lc
+          features: fips
+          edges: no-dev
+          target: x86_64-unknown-linux-gnu
+          unresolved_evidence: deny
+          preset_waivers: "FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.13.11: a test fixture"
+          store_artifacts: false
+          output_dir: ${{ runner.temp }}/failing/preset-evidence-version
       - name: Check fips-aws-lc against tokio-postgres without a waiver, which needs review and must fail
         id: preset-postgres-review
         continue-on-error: true
@@ -776,9 +804,10 @@ jobs:
             ${{ steps.forbid-all.outcome }} ${{ steps.expect-absent.outcome }} ${{ steps.forbid-stale.outcome }}
             ${{ steps.preset-ring.outcome }} ${{ steps.preset-non-fips.outcome }} ${{ steps.preset-vendored.outcome }}
             ${{ steps.preset-postgres-review.outcome }} ${{ steps.preset-evidence-deny.outcome }}
+            ${{ steps.preset-evidence-version.outcome }}
           FAILING: ${{ runner.temp }}/failing
         run: |
-          [[ "${OUTCOMES}" == "failure failure failure failure failure failure failure failure" ]]
+          [[ "${OUTCOMES}" == "failure failure failure failure failure failure failure failure failure" ]]
           jq -e '[.violations[].rule] | index("FIPS-BACKEND-RING")' "${FAILING}/preset-ring/tree-forbid.json"
           jq -e '[.violations[] | select(.kind == "missing-feature") | .rule] | index("FIPS-BUILD-AWS-LC-RS")' "${FAILING}/preset-non-fips/tree-forbid.json"
           jq -e '[.violations[].rule] == ["FIPS-BUILD-OPENSSL-VENDORED"] and (.violations[0].remedy | length > 0)' "${FAILING}/preset-vendored/tree-forbid.json"
@@ -786,6 +815,7 @@ jobs:
             "${FAILING}/preset-postgres-review/tree-forbid.json"
           jq -e '.outcome == "findings" and .counts.evidence == 1 and .counts.violations == 0' "${FAILING}/preset-evidence-deny/tree-forbid.run-record.json"
           jq -e '[.evidence[].rule] == ["FIPS-EVIDENCE-AWS-LC-MODULE"]' "${FAILING}/preset-evidence-deny/tree-forbid.json"
+          jq -e '[.evidence[].waiver_gap.for] == [["aws-lc-fips-sys@0.13.11"]]' "${FAILING}/preset-evidence-version/tree-forbid.json"
           jq -e '.verdict == "failed"' "${FAILING}/forbid-all/tree-forbid.json"
           jq -e '.outcome == "error" and .exit_code == 101' "${FAILING}/stale/tree-forbid.run-record.json"
       - if: always()

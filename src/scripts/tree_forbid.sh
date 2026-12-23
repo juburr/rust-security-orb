@@ -45,7 +45,7 @@ if [[ "${RS_PRESET}" != null ]]; then
     # shellcheck disable=SC2016 # jq program, not shell
     jq -r --slurpfile rules <(printf '%s' "${RS_RULES}") '"Preset \(.name) (\(.title)), revision \(.revision), \(.tier) tier: \([$rules[0][] | select(.source == "preset")] | length) rules."' <<< "${RS_PRESET}"
     if [[ "${RS_WAIVERS}" != "[]" ]]; then
-        jq -r '.[] | "  waiver: \(.rule)\(if .via then " via \(.via | join(", "))" else "" end): \(.reason)"' <<< "${RS_WAIVERS}"
+        jq -r "${RS_TREE_JQ}${RS_RULES_JQ}"'.[] | "  waiver: \(.rule)\(scope): \(.reason)"' <<< "${RS_WAIVERS}"
     fi
     # Release evidence describes the graph that ships: one delivered target,
     # without dev-dependencies. target all and dev edges find more, which
@@ -181,7 +181,7 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
             "${RS_TREE_JQ}${RS_RULES_JQ}"'$seen[0] + [.violations[] | select(.source == "preset") | {rule, disposition, reason, found: found}]' <<< "${result}")
         EVIDENCE=$(jq -c --slurpfile seen <(printf '%s' "${EVIDENCE}") \
             "${RS_TREE_JQ}${RS_RULES_JQ}"'$seen[0] + [.evidence[] | {rule, found: found}]' <<< "${result}")
-        WAIVED_USED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '$used[0] + [.waived[].rule] | unique' <<< "${result}")
+        WAIVED_USED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '$used[0] + [.waived[].waiver] | unique' <<< "${result}")
         EVALUATED=true
         nodes=$(jq -c "${RS_TREE_JQ}"'nodes' "${base}.tree.txt.json")
         verdict=passed
@@ -217,7 +217,7 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
             rules: [$rules[0][] | . as $r | . + (([$result.rules[]? | select(.id == $r.id)] | first)
                 // {status: (if $verdict == "skipped" then "skipped" else null end), violations: 0, waived: 0, covered: 0, evidence: 0}
                 | {status, violations, waived, covered, evidence})],
-            waivers: [$waivers[0][] | . as $w | . + {used: (if $verdict == "skipped" then null else any($result.waived[]?; .rule == $w.rule) end)}],
+            waivers: [$waivers[0][] | . as $w | . + {used: (if $verdict == "skipped" then null else any($result.waived[]?; .waiver == $w) end)}],
             violations: ($result.violations // []), waived: ($result.waived // []), covered: ($result.covered // []),
             evidence: ($result.evidence // [])
         }' > "${base}.json"
@@ -256,20 +256,20 @@ RS_COUNTS=$(jq -c '{selections: length, nodes: (map(.nodes) | add), violations: 
     waived: (map(.waived) | add), covered: (map(.covered) | add), evidence: (map(.evidence) | add),
     skipped: ([.[] | select(.verdict == "skipped")] | length)}' <<< "${INDEX}")
 # A waiver that accepted nothing in any graph the step checked: the rule no
-# longer fails there, or the waiver names the wrong rule or via packages.
+# longer fails there, or the waiver names the wrong rule, version or packages.
 UNUSED="[]"
 if [[ "${RS_PRESET}" != null && "${EVALUATED}" == true ]]; then
     # shellcheck disable=SC2016 # jq program, not shell
-    UNUSED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '[.[] | select(.rule as $r | $used[0] | index($r) | not)]' <<< "${RS_WAIVERS}")
+    UNUSED=$(jq -c --slurpfile used <(printf '%s' "${WAIVED_USED}") '[.[] | . as $w | select(any($used[0][]; . == $w) | not)]' <<< "${RS_WAIVERS}")
     RS_COUNTS=$(jq -c --argjson unused "$(jq 'length' <<< "${UNUSED}")" '. + {unused_waivers: $unused}' <<< "${RS_COUNTS}")
     # JUnit has a case for each, failed when unused_waivers is deny (which
     # fails the step) and skipped when it is warn, in a suite of its own.
     if [[ "${UNUSED}" != "[]" && "${RS_UNUSED_WAIVERS}" != allow ]]; then
         # shellcheck disable=SC2016 # jq program, not shell
         SUITES=$(jq -c --arg name "${PARAM_REPORT_NAME}-waivers" --arg mode "${RS_UNUSED_WAIVERS}" --slurpfile unused <(printf '%s' "${UNUSED}") \
-            '. + [{name: $name, cases: [$unused[0][] | {classname: "tree-forbid.unused-waiver", name: .rule,
+            "${RS_TREE_JQ}${RS_RULES_JQ}"'. + [{name: $name, cases: [$unused[0][] | {classname: "tree-forbid.unused-waiver", name: "\(.rule)\({for} | scope)",
                 status: (if $mode == "deny" then "failed" else "skipped" end),
-                message: "preset_waivers waives \(.rule)\(if .via then " via \(.via | join(", "))" else "" end), which accepted no violation in any graph this step checked.",
+                message: "preset_waivers waives \(.rule)\(scope), which accepted no violation in any graph this step checked.",
                 detail: .reason}]}]' <<< "${SUITES}")
     fi
 fi
@@ -282,7 +282,7 @@ if [[ "${RS_PRESET}" != null ]]; then
     RS_RUN_PRESET=$(jq -c --slurpfile rules <(printf '%s' "${RS_RULES}") --slurpfile waivers <(printf '%s' "${RS_WAIVERS}") \
         --slurpfile used <(printf '%s' "${WAIVED_USED}") --argjson evaluated "${EVALUATED}" \
         '. + {rules: [$rules[0][] | select(.source == "preset") | .id],
-            waivers: [$waivers[0][] | . + {used: (if $evaluated then (.rule as $r | $used[0] | index($r) != null) else null end)}]}' <<< "${RS_PRESET}")
+            waivers: [$waivers[0][] | . + {used: (if $evaluated then (. as $w | any($used[0][]; . == $w)) else null end)}]}' <<< "${RS_PRESET}")
 fi
 
 FINDINGS=false
@@ -339,7 +339,7 @@ if [[ "${UNUSED}" != "[]" && "${RS_UNUSED_WAIVERS}" != allow ]]; then
         UNUSED_LEVEL=${LEVEL}
     fi
     # shellcheck disable=SC2016 # jq program, not shell
-    jq -r --arg level "${UNUSED_LEVEL}" '.[] | "\($level): preset_waivers waives \(.rule)\(if .via then " via \(.via | join(", "))" else "" end), which accepted no violation in any graph this step checked. Remove it, or check its rule and via packages."' \
+    jq -r --arg level "${UNUSED_LEVEL}" "${RS_TREE_JQ}${RS_RULES_JQ}"'.[] | "\($level): preset_waivers waives \(.rule)\(scope), which accepted no violation in any graph this step checked. Remove it, or check its rule and the packages it names."' \
         <<< "${UNUSED}" >&2
 fi
 

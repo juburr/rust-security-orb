@@ -9,9 +9,10 @@
 #     preset it is in, and no other
 #   - a rule's covers patterns each name a rule of its presets
 #   - each preset's rules_sha256 is the SHA-256 of what its rules check (IDs,
-#     tiers, effects, dispositions, patterns, versions and covers), so a
-#     change to them can't go in without a new revision: when it fails, raise
-#     the preset's revision by one and set rules_sha256 to the value it prints
+#     tiers, effects, dispositions, patterns, versions, exceptions, covers and
+#     whether a waiver needs a version), so a change to them can't go in
+#     without a new revision: when it fails, raise the preset's revision by one
+#     and set rules_sha256 to the value it prints
 #   - tree_forbid's own code loads every preset at both tiers, with the
 #     rules this test counts
 #   - docs/presets.md is what tests/presets_doc.sh generates from it
@@ -95,7 +96,7 @@ check_jq "a rule's covers patterns each name another rule of its presets" \
 # Each preset's revision against what its rules check.
 while IFS= read -r preset; do
     # shellcheck disable=SC2016 # jq program, not shell
-    actual=$(jq -c --arg p "${preset}" '[.rules[] | select(.presets | index($p)) | {id, tier, effect, disposition: (.disposition // "deny"), packages, features, if_present, versions, covers}]' "${CATALOG}" \
+    actual=$(jq -c --arg p "${preset}" '[.rules[] | select(.presets | index($p)) | {id, tier, effect, disposition: (.disposition // "deny"), packages, features, if_present, versions, unless, unless_via, allowed_via, waive_by_version, covers}]' "${CATALOG}" \
         | sha256sum | awk '{ print $1 }')
     recorded=$(jq -r --arg p "${preset}" '.presets[$p].rules_sha256' "${CATALOG}")
     if [[ "${actual}" == "${recorded}" ]]; then

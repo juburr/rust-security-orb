@@ -10,7 +10,8 @@
 # so it only defines functions and variables.
 #
 # A rule is {id, source, effect, disposition, packages | features,
-# if_present, versions, covers, reason, remedy, notes}:
+# if_present, versions, unless, unless_via, allowed_via, waive_by_version,
+# covers, reason, remedy, notes}:
 #   - source is parameter (id is the pattern itself) or preset (id is the
 #     rule's ID, such as FIPS-BACKEND-RING, and reason and remedy explain it)
 #   - effect forbid with packages: no package whose name matches one of the
@@ -20,8 +21,24 @@
 #     a matching feature enabled
 #   - effect require with features: every matching crate must have a
 #     matching feature enabled; the rule doesn't apply when no crate matches
+#   - versions limits a features rule too, to the matching crates at a version
+#     one of its requirements meets
 #   - effect require with packages: a matching package must be in the graph
 #     whenever a package if_present names is (always, without if_present)
+#   - unless (forbid with packages): crate:feature patterns that put a
+#     forbidden package on the selected module, such as
+#     openssl-sys:aws-lc-fips. The package is accepted where a crate one
+#     pattern names is that package or beneath it, and every such crate there
+#     has the feature
+#   - unless_via (with unless): the only packages that may depend directly on
+#     a forbidden package that is itself a crate unless names. Beneath any
+#     other, such as a C library that finds OpenSSL through openssl-sys's
+#     build but may link the system's, it is still a finding
+#   - allowed_via (forbid with packages): the packages that may depend on a
+#     forbidden package directly; it is a finding only where something else
+#     does, or where it is a root of the graph
+#   - waive_by_version (evidence rules): the evidence holds for one version of
+#     the package only, so a waiver must name the version
 #   - disposition (preset rules): deny, the default, and review fail the step
 #     until a waiver accepts the violation (review marks a finding that needs
 #     a decision, such as whether a client's password login ever runs);
@@ -31,9 +48,11 @@
 #   - covers (preset rules): patterns of the rule IDs whose findings beneath
 #     this rule's flagged packages it accounts for (see evaluate)
 #
-# A waiver ({rule, via, reason}, from preset_waivers) accepts a preset rule's
-# violations: all of them, or with via, those of a package whose every direct
-# dependent is a package via names, as cargo-deny's wrappers do.
+# A waiver ({rule, for, via, reason}, from preset_waivers) accepts a preset
+# rule's violations: all of them, or with for, those of the packages for names
+# (name, or name@version for that version only), and with via, those of a
+# package whose every direct dependent is a package via names, as cargo-deny's
+# wrappers do. A rule can have several waivers, each with its own for.
 
 # jq functions, after RS_TREE_JQ, over the lines tree_lines parsed:
 # - evaluate($rules; $waivers): {violations, waived, covered, evidence,
@@ -96,6 +115,19 @@ RS_RULES_JQ='
                 if .seen[$c] then . else .seen[$c] = true | .queue += [$c] end) end)
         | .seen;
     def label_name: split(" ")[0];
+    # Whether a line is directly beneath a package $allowed names.
+    def beneath($allowed): .depth > 0 and (.path[-2] | label_name | test($allowed | globs_re));
+    # Whether a printed line is on the selected module by $rule'"'"'s unless: a
+    # crate one of its patterns names is that line or beneath it, every such
+    # crate there has the feature, and when it is the line itself, the package
+    # above it is one unless_via names. $lines are the lines contexts gives,
+    # and $children each line to those beneath it.
+    def on_module($rule; $lines; $children): . as $line
+        | [reach([.i | tostring]; $children; {}) | keys[] | $lines[tonumber]] as $here
+        | any($rule.unless[] | feature_pattern; ([.krate] | globs_re) as $krate | (.feature | glob_re) as $feature
+            | [$here[] | select(.name | test($krate))] as $crates
+            | $crates != [] and all($crates[]; any(.features[]; test($feature)))
+                and ($rule.unless_via == null or ($line.name | test($krate) | not) or ($line | beneath($rule.unless_via))));
     # Each line with ctx, its package in one feature context (its key and
     # features: resolver 2 builds a build dependency apart from a normal one),
     # i, its index, and pi, the index of the line above it.
@@ -118,14 +150,19 @@ RS_RULES_JQ='
         | [($rule.notes // [])[] | . as $n | ($n.via | globs_re) as $re
             | [$context[] | select(test($re))] | unique | select(. != []) | {via: ., text: $n.text}] as $notes
         | if $notes == [] then . else . + {notes: $notes} end;
-    def rule_eval($lines; $names): . as $r
+    # A forbidden package'"'"'s finding has the packages that depend on it
+    # directly (dependents) on the lines that break the rule.
+    def rule_eval($lines; $names; $children): . as $r
         | if $r.packages then
             matching($names; $r.packages) as $hit
-            | [$lines[] | select($hit[.name]) | select(in_versions($r.versions))] as $found
+            | [$lines[] | select($hit[.name]) | select(in_versions($r.versions))
+                | select($r.allowed_via == null or (beneath($r.allowed_via) | not))
+                | select($r.unless == null or (on_module($r; $lines; $children) | not))] as $found
             | if $r.effect == "forbid" then
-                {applies: true, findings: [($found | unique_in_order(.key))[] | . as $l
+                ($found | dependents) as $deps
+                | {applies: true, findings: [($found | unique_in_order(.key))[] | . as $l
                     | {kind: "package", pattern: first($r.packages[] | select(. as $g | $l.name | glob_match($g))),
-                        package: .key, feature: null, path}]}
+                        package: .key, feature: null, path, dependents: ($deps[.key] // [])}]}
               else
                 (if ($r.if_present // []) == [] then [null]
                  else matching($names; $r.if_present) as $trigger | [$lines[] | select($trigger[.name])][:1] end) as $triggers
@@ -138,7 +175,8 @@ RS_RULES_JQ='
           else
             [$r.features[] | feature_pattern | . as $fp | (.feature | glob_re) as $re
                 | matching($names; [$fp.krate]) as $hit
-                | $lines[] | select($hit[.name]) | {line: ., fp: $fp, on: [.features[] | select(test($re))]}] as $checked
+                | $lines[] | select($hit[.name]) | select(in_versions($r.versions))
+                | {line: ., fp: $fp, on: [.features[] | select(test($re))]}] as $checked
             | if $r.effect == "forbid" then
                 {applies: true, findings: ([$checked[] | .line as $l | .fp as $fp | .on[]
                     | {kind: "feature", pattern: "\($fp.krate):\($fp.feature)", package: $l.key, feature: ., path: $l.path}]
@@ -149,19 +187,35 @@ RS_RULES_JQ='
                     | unique_in_order([.package, .pattern]))}
               end
           end;
-    # A waiver with via accepts a package only where every direct dependent
-    # matches it, and never a root of the graph (such as a workspace member
-    # another member also depends on), which nothing above it wraps.
-    def waive($waiver; $deps; $roots):
+    # Whether a waiver names the package a finding is about: any, without for,
+    # or one for names, at the version it gives when it gives one.
+    def names_package($package): .for == null or ($package != null
+        and ($package | capture("^(?:(?:path|git):)?(?<name>[^@]+)@(?<version>.+)$")) as $p
+            | any(.for[]; split("@") as $f | ($p.name | glob_match($f[0])) and (($f | length) == 1 or $f[1] == $p.version)));
+    # The first waiver that accepts a finding. One with via accepts a package
+    # only where every direct dependent that breaks the rule matches it, and
+    # never a root of the graph (such as a workspace member another member also
+    # depends on), which nothing above it wraps. A finding none accepts says
+    # why the first that names it does not, or which packages the waivers of
+    # its rule name instead.
+    def waive($waivers; $deps; $roots):
         reduce .[] as $v ({violations: [], waived: []};
-            if $waiver == null then .violations += [$v]
-            elif $waiver.via == null then .waived += [$v + {waiver: $waiver}]
-            else ($deps[$v.package // ""] // []) as $d | ($waiver.via | globs_re) as $re
-                | [$d[] | select(test($re) | not)] as $others
-                | ($v.package != null and ($roots | index($v.package)) != null) as $root
-                | if ($d | length) > 0 and ($others | length) == 0 and ($root | not) then .waived += [$v + {waiver: $waiver}]
-                  else .violations += [$v + {waiver_gap: {via: $waiver.via, other_dependents: $others, root: $root}}] end
+            if $waivers == [] then .violations += [$v]
+            else [$waivers[] | select(names_package($v.package)) | . as $w
+                    | if .via == null then {waiver: $w, ok: true}
+                      else ($v.dependents // $deps[$v.package // ""] // []) as $d | (.via | globs_re) as $re
+                        | [$d[] | select(test($re) | not)] as $others
+                        | ($v.package != null and ($roots | index($v.package)) != null) as $root
+                        | {waiver: $w, ok: (($d | length) > 0 and ($others | length) == 0 and ($root | not)),
+                            gap: {via: .via, other_dependents: $others, root: $root}}
+                      end] as $tried
+                | ([$tried[] | select(.ok)] | first) as $accepted
+                | if $accepted != null then .waived += [$v + {waiver: $accepted.waiver}]
+                  elif $tried != [] then .violations += [$v + {waiver_gap: $tried[0].gap}]
+                  else .violations += [$v + {waiver_gap: {for: ([$waivers[].for[]?] | unique)}}] end
             end);
+    # A waiver'"'"'s for and via, as it was written after the rule ID.
+    def scope: (if .for then " for \(.for | join(", "))" else "" end) + (if .via then " via \(.via | join(", "))" else "" end);
     def evaluate($rules; $waivers): . as $lines
         | ($lines | map(.name) | unique) as $names
         | ($lines | dependents) as $deps
@@ -183,7 +237,7 @@ RS_RULES_JQ='
         | ($cl | map(.key)) as $line_keys
         | ($cl | map(select(.depth == 0) | .i | tostring)) as $croots
         | ($cl | group_by(.key) | map({key: .[0].key, value: (map({ctx, features}) | unique)}) | from_entries) as $kctx
-        | [$rules[] | . as $r | ($r.disposition // "deny") as $disposition | rule_eval($lines; $names) as $e
+        | [$rules[] | . as $r | ($r.disposition // "deny") as $disposition | rule_eval($cl; $names; $cchildren) as $e
             | {rule: $r, disposition: $disposition,
                 applies: (if $disposition == "evidence" then $e.findings != [] else $e.applies end),
                 findings: [$e.findings[] | {rule: $r.id, source: $r.source, disposition: $disposition} + .
@@ -195,7 +249,7 @@ RS_RULES_JQ='
             | .rule as $rule | finding_ctx($kctx)[] | {ctx: ., rule: $rule}]
             | group_by(.ctx) | map({key: .[0].ctx, value: (map(.rule) | unique)}) | from_entries) as $flagged
         | [$evals[] | . as $e
-            | ([$waivers[] | select(.rule == $e.rule.id and $e.rule.source == "preset")] | first) as $waiver
+            | [$waivers[] | select(.rule == $e.rule.id and $e.rule.source == "preset")] as $waivers
             # The rules whose flagged packages can cover this rule'"'"'s findings:
             # the rule itself, and the preset rules whose covers names it.
             | (if $e.rule.source == "preset" and $e.disposition != "evidence" then
@@ -220,8 +274,9 @@ RS_RULES_JQ='
                     | reduce ($hidden[] | select($below[.])) as $h (.; .[$h] += [{package: $line_keys[$top | tonumber], rule: $stop[$top][0]}]))
               end) as $above
             | [$found[] | if .hidden then . + {covered_by: ([.lines[] | ($above[.] // [])[]] | unique)} else . end | del(.lines, .hidden)] as $marked
-            | [$marked[] | select(.covered_by != null)] as $covered
-            | ([$marked[] | select(.covered_by == null)] | waive($waiver; $deps; $roots)) as $w
+            | [$marked[] | select(.covered_by != null) | del(.dependents)] as $covered
+            | ([$marked[] | select(.covered_by == null)] | waive($waivers; $deps; $roots)
+                | map_values(map(del(.dependents)))) as $w
             | (if $e.disposition == "evidence" then {violations: [], evidence: $w.violations, waived: $w.waived}
                else $w + {evidence: []} end) as $w
             | {id: $e.rule.id, source: $e.rule.source, disposition: $e.disposition, applies: $e.applies, covered: $covered} + $w] as $evals
@@ -254,7 +309,8 @@ RS_RULES_JQ='
 #   RS_RULES             every rule, the parameters' then the preset's, as JSON
 #   RS_PRESET            the preset as {name, title, tier, revision,
 #                        catalog_sha256, docs}, or null
-#   RS_WAIVERS           preset_waivers as a JSON array of {rule, via, reason}
+#   RS_WAIVERS           preset_waivers as a JSON array of {rule, for, via,
+#                        reason}
 #   RS_UNUSED_WAIVERS    allow, warn or deny
 #   RS_UNRESOLVED_EVIDENCE  warn or deny: whether evidence no waiver records
 #                        fails the step
@@ -360,7 +416,7 @@ rs_preset_load() {
     RS_RULES=$(jq -c --arg name "${name}" --arg tier "${tier}" --slurpfile rules <(printf '%s' "${RS_RULES}") '$rules[0] + [.rules[]
         | select(.presets | index($name)) | select($tier == "strict" or .tier == "standard")
         | {id, source: "preset", title, tier, effect, disposition: (.disposition // "deny"), packages, features, if_present, versions,
-            covers, reason,
+            unless, unless_via, allowed_via, waive_by_version, covers, reason,
             remedy: (if (.remedy | type) == "object" then .remedy[$name] else .remedy end), references: (.references // []),
             notes: ([(.notes // [])[] | select(.presets == null or (.presets | index($name))) | {via, text}] | if . == [] then null else . end)}
         | with_entries(select(.value != null))]' <<< "${RS_PRESET_CATALOG}")
@@ -368,14 +424,17 @@ rs_preset_load() {
 
 # rs_preset_waivers VALUE: parses preset_waivers, one waiver a line:
 #   RULE-ID: reason
+#   RULE-ID for PACKAGE[@VERSION][, ...]: reason
 #   RULE-ID via PACKAGE[, PACKAGE...]: reason
+#   RULE-ID for PACKAGE[@VERSION][, ...] via PACKAGE[, PACKAGE...]: reason
 # Blank lines and lines starting with # are skipped. Values are taken as
 # written: a reason is text for a reader, never expanded. Sets RS_WAIVERS.
-# A waiver that names no rule of the preset at its tier, names one twice, has
-# no reason, or scopes a rule that has no package to scope with via, stops
-# the step: each is a waiver that wouldn't do what it says.
+# A waiver that names no rule of the preset at its tier, repeats another, has
+# no reason, scopes a rule that has no package to scope, or leaves out the
+# version a waive_by_version rule needs, stops the step: each is a waiver that
+# wouldn't do what it says.
 rs_preset_waivers() {
-    local line id via reason pattern known name tier patterns=()
+    local line id waived_for via reason item pattern known rule name tier items=() patterns=()
     local -A seen=()
     name=$(jq -r '.name' <<< "${RS_PRESET}")
     tier=$(jq -r '.tier' <<< "${RS_PRESET}")
@@ -386,22 +445,33 @@ rs_preset_waivers() {
         if [[ -z "${line}" || "${line}" == '#'* ]]; then
             continue
         fi
-        if ! rs_match "${line}" '^([A-Z][A-Z0-9]*(-[A-Z0-9]+)+)([[:space:]]+via[[:space:]]+([^:]*[^:[:space:]]))?[[:space:]]*:[[:space:]]*(.*)$'; then
-            echo "ERROR: preset_waivers takes one waiver a line, as RULE-ID: reason or RULE-ID via PACKAGE: reason, not '${line}'." >&2
-            exit 1
+        if ! rs_match "${line}" '^([A-Z][A-Z0-9]*(-[A-Z0-9]+)+)([[:space:]]+([^:]*[^:[:space:]]))?[[:space:]]*:[[:space:]]*(.*)$'; then
+            rs_waiver_syntax "${line}"
         fi
         id=${BASH_REMATCH[1]}
         via=${BASH_REMATCH[4]}
         reason=${BASH_REMATCH[5]}
+        waived_for=""
+        # What is between the ID and the colon: for and its packages, then via
+        # and its own.
+        if rs_match "${via}" '^for[[:space:]]+(.*)$'; then
+            waived_for=${BASH_REMATCH[1]}
+            via=""
+            if rs_match "${waived_for}" '^(.*[^[:space:]])[[:space:]]+(via[[:space:]].*)$'; then
+                waived_for=${BASH_REMATCH[1]}
+                via=${BASH_REMATCH[2]}
+            fi
+        fi
+        if [[ -n "${via}" ]]; then
+            if ! rs_match "${via}" '^via[[:space:]]+(.*)$'; then
+                rs_waiver_syntax "${line}"
+            fi
+            via=${BASH_REMATCH[1]}
+        fi
         if [[ -z "${reason}" ]]; then
             echo "ERROR: preset_waivers waives ${id} without a reason. Say why the rule's violation is acceptable, after the colon." >&2
             exit 1
         fi
-        if [[ -n "${seen[${id}]:-}" ]]; then
-            echo "ERROR: preset_waivers waives ${id} twice. Give it one line, with every package its via allows." >&2
-            exit 1
-        fi
-        seen[${id}]=1
         # shellcheck disable=SC2016 # jq program, not shell
         known=$(jq -r --arg id "${id}" --arg name "${name}" 'first(.rules[] | select(.id == $id)) // null
             | if . == null then "unknown" elif (.presets | index($name)) == null then "other-preset" else .tier end' <<< "${RS_PRESET_CATALOG}")
@@ -422,25 +492,75 @@ rs_preset_waivers() {
                 fi
                 ;;
         esac
-        if [[ -n "${via}" ]]; then
-            # shellcheck disable=SC2016 # jq program, not shell
-            if [[ "$(jq -r --arg id "${id}" 'first(.rules[] | select(.id == $id)) | .effect == "require" and .packages != null' <<< "${RS_PRESET_CATALOG}")" == true ]]; then
-                echo "ERROR: preset_waivers scopes ${id} with via, but it requires a package that is missing, which has no dependents to scope by." >&2
-                exit 1
-            fi
-            # Split, never expanded: serde* is a pattern, not files.
-            read -r -a patterns <<< "${via//,/ }"
-            for pattern in "${patterns[@]}"; do
-                if ! rs_match "${pattern}" '^[A-Za-z0-9_*?-]+$'; then
-                    echo "ERROR: preset_waivers' via takes crate names, with * and ? as wildcards, separated by commas or spaces, not '${pattern}' (in ${id})." >&2
-                    exit 1
-                fi
-            done
+        # A package's name in the log can start with its source, whose colon
+        # would end the waiver's scope here.
+        if rs_match "${line}" '^[^:]*[[:space:],](path|git):[^[:space:]]'; then
+            echo "ERROR: preset_waivers names packages without their source: leave out ${BASH_REMATCH[1]}: (in ${id}), and put a space after the colon before the reason." >&2
+            exit 1
         fi
         # shellcheck disable=SC2016 # jq program, not shell
-        RS_WAIVERS=$(jq -c --arg id "${id}" --arg via "${via}" --arg reason "${reason}" \
-            '. + [{rule: $id, via: (if $via == "" then null else [$via | splits("[, \t]+") | select(. != "")] end), reason: $reason}]' <<< "${RS_WAIVERS}")
-    done <<< "${PARAM_PRESET_WAIVERS}"
+        rule=$(jq -r --arg id "${id}" 'first(.rules[] | select(.id == $id))
+            | if .effect == "require" and .packages != null then "missing" elif .waive_by_version then "versioned \(.packages[0])" else "any" end' <<< "${RS_PRESET_CATALOG}")
+        if [[ "${rule}" == missing && -n "${waived_for}${via}" ]]; then
+            echo "ERROR: preset_waivers scopes ${id} with $([[ -n "${waived_for}" ]] && echo for || echo via), but it requires a package that is missing, which has neither a version nor dependents to scope by." >&2
+            exit 1
+        fi
+        # Split, never expanded: serde* is a pattern, not files.
+        read -r -a items <<< "${waived_for//,/ }"
+        for item in ${items[@]+"${items[@]}"}; do
+            if ! rs_match "${item}" '^[A-Za-z0-9_*?-]+(@[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)?$'; then
+                echo "ERROR: preset_waivers' for takes crate names, with * and ? as wildcards, or name@version with a full version, such as aws-lc-fips-sys@0.13.11, separated by commas or spaces, not '${item}' (in ${id})." >&2
+                exit 1
+            fi
+            if [[ "${rule}" == versioned* && "${item}" != *@* ]]; then
+                rs_waiver_version "${id}" "${rule#versioned }"
+            fi
+        done
+        if [[ "${rule}" == versioned* && ${#items[@]} -eq 0 ]]; then
+            rs_waiver_version "${id}" "${rule#versioned }"
+        fi
+        read -r -a patterns <<< "${via//,/ }"
+        for pattern in ${patterns[@]+"${patterns[@]}"}; do
+            if ! rs_match "${pattern}" '^[A-Za-z0-9_*?-]+$'; then
+                echo "ERROR: preset_waivers' via takes crate names, with * and ? as wildcards, separated by commas or spaces, not '${pattern}' (in ${id})." >&2
+                exit 1
+            fi
+        done
+        # Several lines can waive one rule, each for its own packages.
+        if [[ -n "${seen[${id}]:-}" && ( ${#items[@]} -eq 0 || "${seen[${id}]}" == all ) ]]; then
+            echo "ERROR: preset_waivers waives ${id} twice. Give it one line, with every package its via allows, or name the packages each line accepts with for." >&2
+            exit 1
+        fi
+        seen[${id}]=some
+        if [[ ${#items[@]} -eq 0 ]]; then
+            seen[${id}]=all
+        fi
+        for item in ${items[@]+"${items[@]}"}; do
+            if [[ -n "${seen[${id} ${item}]:-}" ]]; then
+                echo "ERROR: preset_waivers waives ${id} twice for ${item}. Give it one line." >&2
+                exit 1
+            fi
+            seen[${id} ${item}]=1
+        done
+        # shellcheck disable=SC2016 # jq program, not shell
+        RS_WAIVERS=$(jq -c --arg id "${id}" --arg for "${waived_for}" --arg via "${via}" --arg reason "${reason}" \
+            'def items: if . == "" then null else [splits("[, \t]+") | select(. != "")] end;
+            . + [{rule: $id, for: ($for | items), via: ($via | items), reason: $reason}]' <<< "${RS_WAIVERS}")
+    done <<< "$1"
+}
+
+# rs_waiver_syntax LINE: stops the step for a line that is no waiver.
+rs_waiver_syntax() {
+    echo "ERROR: preset_waivers takes one waiver a line, as RULE-ID: reason, with for PACKAGE@VERSION, via PACKAGE or both (in that order) after the ID, not '$1'." >&2
+    exit 1
+}
+
+# rs_waiver_version ID PACKAGE: stops the step for a waiver of a
+# waive_by_version rule that names no version.
+rs_waiver_version() {
+    echo "ERROR: preset_waivers waives $1 without a version. The evidence it asks for holds for one version of $2 only, so the waiver must name it, and be renewed when the version changes." >&2
+    echo "  Write it as $1 for $2@VERSION: reason, with the version the log shows and your evidence covers." >&2
+    exit 1
 }
 
 # rs_rules_log < RESULT: prints what evaluate found, a rule at a time: each
@@ -454,17 +574,19 @@ rs_rules_log() {
         | ($result.rules[] | select(.status == "failed" or .status == "evidence-required") | .id as $id
             | [($result.violations + ($result.evidence // []))[] | select(.rule == $id)] as $found
             | ($found[] | "  \(describe)",
-                (.waiver_gap // empty | "    not waived: the waiver for \($id) covers it only via \(.via | join(", ")), "
+                (.package as $package | .waiver_gap // empty
+                    | if .for then "    not waived: preset_waivers waives \($id) only for \(.for | join(", ")), not \($package)."
+                    else "    not waived: the waiver for \($id) covers it only via \(.via | join(", ")), "
                     + (if .root then "but it is also a root of the graph"
                         + (if .other_dependents == [] then "" else ", and a direct dependency of \(.other_dependents | join(", "))" end)
                        elif .other_dependents == [] then "and nothing depends on it"
-                       else "but it is also a direct dependency of \(.other_dependents | join(", "))" end) + ".")),
+                       else "but it is also a direct dependency of \(.other_dependents | join(", "))" end) + "." end)),
               ($found[0] | select(.source == "preset") | "    why: \(.reason)",
                   (if .disposition == "evidence" then "    show: " else "    fix: " end) + .remedy),
               ([$found[].notes[]?] | unique_in_order(.text)[] | "    note (\(.via | join(", "))): \(.text)")),
           ($result.covered // [] | group_by(.covered_by | map(.package) | join(", "))[]
             | "  covered, only beneath \(.[0].covered_by | map(.package) | unique | join(", ")): \(map("\(.package) (\(.rule))") | join(", "))"),
-          ($result.waived[] | "  waived: \(.package // .pattern) (\(.rule))\(if .waiver.via then " via \(.waiver.via | join(", "))" else "" end): \(.waiver.reason)")'
+          ($result.waived[] | "  waived: \(.package // .pattern) (\(.rule))\(.waiver | scope): \(.waiver.reason)")'
 }
 
 # rs_rules_junit_cases VERDICT REASON < RESULT: the JUnit test cases for
@@ -497,7 +619,7 @@ rs_rules_junit_cases() {
               elif $status.status == "evidence-required" then {status: (if $evidence == "deny" then "failed" else "skipped" end),
                 message: "evidence required: \($r.reason) Found: \([$result.evidence[] | select(.rule == $r.id) | found] | join(", ")). Show: \($r.remedy)"}
               elif $status.status == "waived" then {status: "skipped",
-                message: "waived\(if $waived[0].waiver.via then " via \($waived[0].waiver.via | join(", "))" else "" end): \($waived[0].waiver.reason)"}
+                message: ([$waived[].waiver] | unique_in_order(.) | map("waived\(scope): \(.reason)") | join("; "))}
               elif $status.status == "covered" then {status: "skipped",
                 message: "covered: only beneath \([$result.covered[] | select(.rule == $r.id) | .covered_by[] | "\(.package) (\(.rule))"] | unique | join(", "))"}
               elif $status.status == "not-applicable" then {status: "skipped",

@@ -123,7 +123,8 @@
             "required": ["rule", "via", "reason", "used"],
             "properties": {
               "rule": { "type": "string" },
-              "via": { "description": "The packages that may depend on a waived package directly; null when the waiver accepts every violation of its rule.", "type": ["array", "null"], "items": { "type": "string" } },
+              "for": { "description": "The packages the waiver accepts, as name or name@version, with * and ? as wildcards in a name; null when it accepts any package its rule finds. Records from before the field existed have none.", "type": ["array", "null"], "items": { "type": "string" } },
+              "via": { "description": "The packages that may depend on a waived package directly; null when the waiver accepts a package whatever depends on it.", "type": ["array", "null"], "items": { "type": "string" } },
               "reason": { "type": "string" },
               "used": { "type": ["boolean", "null"] }
             }

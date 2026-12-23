@@ -58,9 +58,28 @@
             "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
           },
           "versions": {
-            "description": "For a rule that forbids packages: only at versions one of these requirements meets, each comparators separated by commas (>=, >, <=, <, =), such as \">=0.14\". A partial version is padded with zeros: 0.14 is 0.14.0. Versions compare by SemVer precedence: a pre-release comes before its release, and build metadata doesn't count.",
+            "description": "For a rule that forbids packages, or forbids or requires features: only at versions one of these requirements meets, each comparators separated by commas (>=, >, <=, <, =), such as \">=0.14\". A partial version is padded with zeros: 0.14 is 0.14.0. Versions compare by SemVer precedence: a pre-release comes before its release, and build metadata doesn't count.",
             "type": "array", "minItems": 1, "uniqueItems": true,
             "items": { "type": "string", "pattern": "^\\s*(>=|<=|>|<|=)?\\s*[0-9]+(\\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?\\s*(,\\s*(>=|<=|>|<|=)?\\s*[0-9]+(\\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?\\s*)*$" }
+          },
+          "unless": {
+            "description": "For a rule that forbids packages: crate:feature patterns that put a forbidden package on the selected module. A package is accepted where a crate one of them names is that package or beneath it, and every such crate there has the feature.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+:[^:]+$" }
+          },
+          "unless_via": {
+            "description": "With unless: the only packages that may depend directly on a forbidden package that is itself a crate unless names. Beneath any other it is still a finding.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
+          },
+          "allowed_via": {
+            "description": "For a rule that forbids packages: the packages that may depend on a forbidden package directly. It is a finding only where another package does, or where it is a root of the graph.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_*?-]+$" }
+          },
+          "waive_by_version": {
+            "description": "For an evidence rule about one package: the evidence holds for one version of it only, so a waiver must name the version (RULE-ID for PACKAGE@VERSION: reason).",
+            "const": true
           },
           "covers": {
             "description": "Patterns of the rule IDs (* and ?) whose findings beneath this rule's packages it settles: removing or waiving them covers what only they bring in. A rule always covers its own findings; without covers, nothing else's.",
@@ -106,7 +125,11 @@
         },
         "allOf": [
           { "if": { "properties": { "disposition": { "const": "evidence" } }, "required": ["disposition"] },
-            "then": { "properties": { "effect": { "const": "forbid" } }, "required": ["packages"] } }
+            "then": { "properties": { "effect": { "const": "forbid" } }, "required": ["packages"] } },
+          { "if": { "required": ["waive_by_version"] },
+            "then": { "properties": { "disposition": { "const": "evidence" }, "packages": { "maxItems": 1 } }, "required": ["disposition"] } },
+          { "if": { "properties": { "effect": { "const": "require" } }, "required": ["packages"] },
+            "then": { "not": { "required": ["versions"] } } }
         ],
         "oneOf": [
           { "required": ["packages"], "not": { "required": ["features"] } },
@@ -114,8 +137,8 @@
         ],
         "if": { "properties": { "effect": { "const": "forbid" } } },
         "then": { "not": { "required": ["if_present"] } },
-        "else": { "not": { "required": ["versions"] } },
-        "dependentRequired": { "versions": ["packages"] }
+        "else": { "not": { "anyOf": [{ "required": ["unless"] }, { "required": ["allowed_via"] }] } },
+        "dependentRequired": { "unless": ["packages"], "unless_via": ["unless"], "allowed_via": ["packages"] }
       }
     }
   }

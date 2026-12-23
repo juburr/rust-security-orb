@@ -22,6 +22,13 @@ ring = ["dep:rustls", "rustls/ring", "rustls/std"]
 openssl = ["dep:openssl"]
 # OpenSSL compiled into the build: fails FIPS-BUILD-OPENSSL-VENDORED in both presets.
 openssl-vendored = ["openssl", "openssl/vendored"]
+# The openssl crate built on AWS-LC's FIPS module: passes fips-aws-lc, with the
+# same evidence as fips, and fails fips-openssl's FIPS-BACKEND-AWS-LC.
+openssl-aws-lc-fips = ["openssl", "openssl/aws-lc-fips"]
+# AWS request signing on aws-lc-rs's FIPS build passes fips-aws-lc, and in pure
+# Rust, aws-sigv4's default, is flagged by FIPS-AUTH-AWS-SIGV4 in both presets.
+sigv4 = ["dep:aws-sigv4"]
+sigv4-fips = ["sigv4", "aws-sigv4/aws-lc-rs-fips"]
 # tokio-postgres over rustls: FIPS-AUTH-POSTGRES-SCRAM (password authentication
 # in pure Rust) flags it for review in both presets; in the strict tier, the
 # hashes only postgres-protocol uses are covered by it.
@@ -31,6 +38,7 @@ postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 rustls = { version = "0.23", default-features = false, optional = true }
 aws-lc-rs = { version = "1.12", default-features = false, optional = true }
 openssl = { version = "0.10", optional = true }
+aws-sigv4 = { version = "1.7", default-features = false, features = ["sign-http", "http1"], optional = true }
 tokio-postgres = { version = "0.7", default-features = false, optional = true }
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"], optional = true }
 

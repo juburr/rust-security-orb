@@ -17,11 +17,18 @@ jq -r '
     def code: "`\(.)`";
     def list: map(code) | if length < 2 then join("") else (.[:-1] | join(", ")) + " or " + .[-1] end;
     def all_of: if length < 2 then join("") else (.[:-1] | join(", ")) + " and " + .[-1] end;
+    def features: map(split(":") | "feature `\(.[1])` of `\(.[0])`") | join(", ");
+    def at_versions: if .versions then " at versions \(.versions | map(code) | join(" or "))" else "" end;
+    # What a rule that forbids packages accepts.
+    def accepted:
+        (if .unless then " Accepted where \(.unless | map(split(":") | "`\(.[0])` has feature `\(.[1])`") | join(" or "))\(
+            if .unless_via then ", with `\(.unless[0] | split(":")[0])` itself directly beneath \(.unless_via | list)" else "" end)." else "" end)
+        + (if .allowed_via then " Accepted directly beneath \(.allowed_via | list)." else "" end);
     def checks:
-        if .disposition == "evidence" then "Asks for evidence whenever \(.packages | list) is in the graph; fails the step only with `unresolved_evidence: deny`."
-        elif .effect == "forbid" and .packages then "\(if .disposition == "review" then "Flags" else "Forbids" end) \(.packages | list)\(if .versions then " at versions \(.versions | map(code) | join(" or "))" else "" end)\(if .disposition == "review" then " for review" else "" end)."
-        elif .effect == "forbid" then "\(if .disposition == "review" then "Flags" else "Forbids" end) \(.features | map(split(":") | "feature `\(.[1])` of `\(.[0])`") | join(", "))\(if .disposition == "review" then " for review" else "" end)."
-        elif .features then "Requires \(.features | map(split(":") | "feature `\(.[1])` of `\(.[0])`") | join(", ")), wherever that crate is in the graph."
+        if .disposition == "evidence" then "Asks for evidence whenever \(.packages | list) is in the graph; fails the step only with `unresolved_evidence: deny`.\(if .waive_by_version then " A waiver must name the version: `\(.id) for \(.packages[0])@VERSION: reason`." else "" end)"
+        elif .effect == "forbid" and .packages then "\(if .disposition == "review" then "Flags" else "Forbids" end) \(.packages | list)\(at_versions)\(if .disposition == "review" then " for review" else "" end).\(accepted)"
+        elif .effect == "forbid" then "\(if .disposition == "review" then "Flags" else "Forbids" end) \(.features | features)\(at_versions)\(if .disposition == "review" then " for review" else "" end)."
+        elif .features then "Requires \(.features | features), wherever that crate is in the graph\(at_versions)."
         elif .if_present then "Requires \(.packages | list) whenever \(.if_present | list) is in the graph."
         else "Requires \(.packages | list)." end;
     def anchor: ascii_downcase;
@@ -31,11 +38,11 @@ jq -r '
       "<!-- Generated from src/scripts/lib/tree_presets.json by tests/presets_doc.sh: edit the catalog, then run",
       "     bash tests/presets_doc.sh > docs/presets.md -->",
       "",
-      "A preset is a set of named rules that [`tree_forbid`](../README.md#rust-securitytree_forbid) checks against the dependency graph `cargo tree` resolves, besides its own `forbidden_packages` and `forbidden_features`. Each rule has an ID, which the log, the JSON report, JUnit and the run record name, a reason, and a fix. `preset_tier: standard` checks the standard rules; `strict` adds the strict ones. A violation you accept goes in `preset_waivers`, by rule ID, with its reason (see [Check a FIPS 140 Build'"'"'s Cryptography](../README.md#check-a-fips-140-builds-cryptography)).",
+      "A preset is a set of named rules that [`tree_forbid`](../README.md#rust-securitytree_forbid) checks against the dependency graph `cargo tree` resolves, besides its own `forbidden_packages` and `forbidden_features`. Each rule has an ID, which the log, the JSON report, JUnit and the run record name, a reason, and a fix. `preset_tier: standard` checks the standard rules; `strict` adds the strict ones. A violation you accept goes in `preset_waivers`, by rule ID, with its reason, and `for` or `via` to limit it to the packages, versions or dependents you accept (see [Check a FIPS 140 Build'"'"'s Cryptography](../README.md#check-a-fips-140-builds-cryptography)).",
       "",
       "Rule IDs name a family: `FIPS-BACKEND-*` forbid other cryptographic libraries and rustls providers, `FIPS-BUILD-*` require the module'"'"'s FIPS build, `FIPS-EVIDENCE-*` ask for what the graph can'"'"'t show, such as which module the build links, `FIPS-AUTH-*` flag clients that authenticate, sign or verify in pure Rust, and `FIPS-PROTOCOL-*` security protocols and formats in pure Rust, all in the standard tier; `FIPS-PRIMITIVE-*` forbid pure-Rust algorithms and random number sources, which are often not a security use, in the strict tier.",
       "",
-      "Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. Review rules flag a crate whose use the graph can'"'"'t judge, such as a database client that runs its pure-Rust password exchange only when a password is configured: they fail the step until it is fixed or a waiver records the decision. Evidence rules say what to show from outside the graph, and a waiver records where that evidence is kept. They warn, and fail the step only with `unresolved_evidence: deny`, which a release gate should set.",
+      "Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. Review rules flag a crate whose use the graph can'"'"'t judge, such as a database client that runs its pure-Rust password exchange only when a password is configured: they fail the step until it is fixed or a waiver records the decision. Evidence rules say what to show from outside the graph, and a waiver records where that evidence is kept. They warn, and fail the step only with `unresolved_evidence: deny`, which a release gate should set. Where the evidence holds for one version of a package only, the waiver must name that version, so an update asks for it again.",
       "",
       "A finding beneath a crate another rule flags is reported as covered by it, not as a violation of its own, only when that rule covers it: every rule covers its own findings, and a rule'"'"'s covers list names the other rules it settles, such as a client'"'"'s rule covering the pure-Rust primitives it brings in. So a waiver of one rule never accepts another rule'"'"'s findings, such as ring beneath a waived SSH client. A rule'"'"'s notes are shown with a violation when the client they name is above it in the graph.",
       "",
