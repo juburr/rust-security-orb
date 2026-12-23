@@ -128,8 +128,8 @@ RS_RULES_JQ='
             $lines[$n] as $l | ($n | tostring) as $i
             | if .sure[$i] then .
               elif ($l.name | test($krate)) or (.sure as $s
-                | (if $l.repeat then $shape.expanded[$l.ctx] // [] else [$i] end) as $as
-                | $as != [] and all($as[]; any(($shape.printed[.] // [])[]; $s[.])))
+                | (if $l.repeat then $shape.expanded[$l.ctx] // [] else [$i] end) as $stands
+                | $stands != [] and all($stands[]; any(($shape.printed[.] // [])[]; $s[.])))
               then .sure[$i] = true | .changed = true
               else . end))
         | .sure;
