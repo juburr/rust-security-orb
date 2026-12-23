@@ -3195,6 +3195,39 @@ check "which a waiver for an accepted dependent doesn't accept" \
     said "    not waived: the waiver for T-D-LIB covers it only via lib, but it is also a direct dependency of ssh-sys."
 run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LIB via ssh-sys: links the module, checked with ldd"
 check "and one for that package does" succeeded
+# Only the lines that break the rule cover what is beneath them: a waiver of
+# one context, or of one dependent, doesn't settle what an accepted one brings
+# in, though it is the same package.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|" "2lib-sys v1.0.0|" "2prim v0.1.0|" \
+    "1helper v0.1.0|" "2lib v1.0.0|fips" "3lib-sys v1.0.0|fips" "3prim v0.1.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=T-D-LIB: reviewed"
+check "a waived context doesn't cover what is beneath an accepted one" said "forbidden: prim@0.1.0 (T-D-PRIM)"
+check "though the waiver accepts the library" said "waived: lib@1.0.0 (T-D-LIB): reviewed"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|fips" "2lib-sys v1.0.0|fips" "3prim v0.1.0|" \
+    "1ssh-sys v1.0.0|" "2lib-sys v1.0.0|fips (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=T-D-LIB via ssh-sys: reviewed"
+check "and a waived dependent doesn't cover what is beneath an accepted one" said "forbidden: prim@0.1.0 (T-D-PRIM)"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1tls v1.0.0|" "2lib-sys v1.0.0|" "1lib v1.0.0|fips" "2lib-sys v1.0.0|fips"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "a finding only beneath a flagged package is covered, though an accepted context is elsewhere" \
+    json_is "${CASE}/out/tree-forbid.json" '"\([.violations[].package]) \([.covered[].package])"' '["tls@1.0.0"] ["lib-sys@1.0.0"]'
+# Cargo's host and target builds of lib, with the same features: a repeated
+# line can be either, so what builds on it is accepted only if both are.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|" "2lib-sys v1.0.0|fips" "1helper v0.1.0|" "2lib v1.0.0|" "3other v0.1.0|" \
+    "1tls v1.0.0|" "2lib v1.0.0| (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "a build without the crate is forbidden" said "forbidden: lib@1.0.0 (T-D-LIB), reached by work v0.1.0 -> helper v0.1.0 -> lib v1.0.0"
+check "and so is what may be built on it" said "forbidden: tls@1.0.0 (T-D-LIB)"
+check "and the report holds none of the engine's own fields" \
+    json_is "${CASE}/out/tree-forbid.json" '[.violations[], .covered[]] | map(has("lines") or has("hidden")) | any' false
 
 # T-D-RAW allows raw-sys beneath raw only.
 tree_case
@@ -3256,6 +3289,16 @@ check "and JUnit has each one's reason" file_has "${CASE}/out/junit/tree-forbid.
 run tree_forbid.sh PARAM_PRESET=test-b "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME for acme via other: x' 'T-FORBID-ACME for acme*: y')"
 check "a package two waivers name is accepted when either accepts it" succeeded
 check "by the one that does" said "waived: acme@1.2.0 (T-FORBID-ACME) for acme*: y"
+
+# A via waiver of a forbidden feature counts the dependents of the contexts
+# that have it.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1helper v0.1.0|" "2feat v1.4.0|legacy" "1other v0.1.0|" "2feat v1.4.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LEGACY via helper: build time only"
+check "a via waiver counts only the dependents of the contexts with a forbidden feature" succeeded
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LEGACY via other: x"
+check "and needs the one that has it" said "covers it only via other, but it is also a direct dependency of helper."
 
 # T-D-EVIDENCE's waivers name the version their evidence is for.
 tree_case

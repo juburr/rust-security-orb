@@ -117,17 +117,36 @@ RS_RULES_JQ='
     def label_name: split(" ")[0];
     # Whether a line is directly beneath a package $allowed names.
     def beneath($allowed): .depth > 0 and (.path[-2] | label_name | test($allowed | globs_re));
-    # Whether a printed line is on the selected module by $rule'"'"'s unless: a
-    # crate one of its patterns names is that line or beneath it, every such
-    # crate there has the feature, and when it is the line itself, the package
-    # above it is one unless_via names. $lines are the lines contexts gives,
-    # and $children each line to those beneath it.
-    def on_module($rule; $lines; $children): . as $line
-        | [reach([.i | tostring]; $children; {}) | keys[] | $lines[tonumber]] as $here
-        | any($rule.unless[] | feature_pattern; ([.krate] | globs_re) as $krate | (.feature | glob_re) as $feature
-            | [$here[] | select(.name | test($krate))] as $crates
-            | $crates != [] and all($crates[]; any(.features[]; test($feature)))
-                and ($rule.unless_via == null or ($line.name | test($krate) | not) or ($line | beneath($rule.unless_via))));
+    # The lines, as an object of index: true, that surely are or have beneath
+    # them a crate whose name matches $krate. A repeated line can stand for any
+    # expanded line of its context, and cargo'"'"'s host and target builds of a
+    # package can have the same features and other dependencies, so it has the
+    # crate only when each of those lines has.
+    def surely($krate; $lines; $shape):
+        {sure: {}, changed: true}
+        | until(.changed | not; .changed = false | reduce range(($lines | length) - 1; -1; -1) as $n (.;
+            $lines[$n] as $l | ($n | tostring) as $i
+            | if .sure[$i] then .
+              elif ($l.name | test($krate)) or (.sure as $s
+                | (if $l.repeat then $shape.expanded[$l.ctx] // [] else [$i] end) as $as
+                | $as != [] and all($as[]; any(($shape.printed[.] // [])[]; $s[.])))
+              then .sure[$i] = true | .changed = true
+              else . end))
+        | .sure;
+    # The lines among the input that $rule'"'"'s unless does not accept. It accepts
+    # a line on the selected module: a crate one of its patterns names is that
+    # line or beneath it, every such crate there has the feature, and when it
+    # is the line itself, the package above it is one unless_via names. $lines
+    # are the lines contexts gives, and $shape how they hang together.
+    def off_module($rule; $lines; $shape): . as $found
+        | [if $found == [] then empty else $rule.unless[] | feature_pattern | ([.krate] | globs_re) as $krate
+            | {krate: $krate, feature: (.feature | glob_re), sure: surely($krate; $lines; $shape)} end] as $patterns
+        | [$found[] | . as $line
+            | [reach([.i | tostring]; $shape.children; {}) | keys[] | $lines[tonumber]] as $here
+            | select(any($patterns[]; . as $p
+                | $p.sure[$line.i | tostring]
+                    and all($here[] | select(.name | test($p.krate)); any(.features[]; test($p.feature)))
+                    and ($rule.unless_via == null or ($line.name | test($p.krate) | not) or ($line | beneath($rule.unless_via)))) | not)];
     # Each line with ctx, its package in one feature context (its key and
     # features: resolver 2 builds a build dependency apart from a normal one),
     # i, its index, and pi, the index of the line above it.
@@ -137,10 +156,6 @@ RS_RULES_JQ='
             | .out += [$l + {ctx: ($l.key + "\t" + ($l.features | join(","))), i: $i,
                 pi: (if $l.depth == 0 then null else .stack[$l.depth - 1] end)}])
         | .out;
-    # The contexts a finding is about: every context of a forbidden package,
-    # and those with the feature for a forbidden feature.
-    def finding_ctx($kctx): .feature as $f
-        | [($kctx[.package // ""] // [])[] | select(if $f == null then true else (.features | index($f)) != null end) | .ctx];
     # Each package key to the keys of the packages that depend on it directly.
     def parents: reduce (.[] | select(.depth > 0)) as $l ({}; .[$l.key] += [$l.parent]) | map_values(unique);
     # The notes of $rule whose via names the violating package or a package
@@ -150,19 +165,21 @@ RS_RULES_JQ='
         | [($rule.notes // [])[] | . as $n | ($n.via | globs_re) as $re
             | [$context[] | select(test($re))] | unique | select(. != []) | {via: ., text: $n.text}] as $notes
         | if $notes == [] then . else . + {notes: $notes} end;
-    # A forbidden package'"'"'s finding has the packages that depend on it
-    # directly (dependents) on the lines that break the rule.
-    def rule_eval($lines; $names; $children): . as $r
+    # The findings of a rule. One of a forbidden package or feature has the
+    # lines that break the rule (lines, by index): not one the rule accepts
+    # (unless, allowed_via), nor one without the feature, even when another
+    # line of the same package breaks the rule.
+    def rule_eval($lines; $names; $shape): . as $r
         | if $r.packages then
             matching($names; $r.packages) as $hit
             | [$lines[] | select($hit[.name]) | select(in_versions($r.versions))
-                | select($r.allowed_via == null or (beneath($r.allowed_via) | not))
-                | select($r.unless == null or (on_module($r; $lines; $children) | not))] as $found
+                | select($r.allowed_via == null or (beneath($r.allowed_via) | not))]
+            | if $r.unless == null then . else off_module($r; $lines; $shape) end | . as $found
             | if $r.effect == "forbid" then
-                ($found | dependents) as $deps
+                ($found | reduce .[] as $l ({}; .[$l.key] += [$l.i | tostring])) as $at
                 | {applies: true, findings: [($found | unique_in_order(.key))[] | . as $l
                     | {kind: "package", pattern: first($r.packages[] | select(. as $g | $l.name | glob_match($g))),
-                        package: .key, feature: null, path, dependents: ($deps[.key] // [])}]}
+                        package: .key, feature: null, path, lines: $at[.key]}]}
               else
                 (if ($r.if_present // []) == [] then [null]
                  else matching($names; $r.if_present) as $trigger | [$lines[] | select($trigger[.name])][:1] end) as $triggers
@@ -178,9 +195,10 @@ RS_RULES_JQ='
                 | $lines[] | select($hit[.name]) | select(in_versions($r.versions))
                 | {line: ., fp: $fp, on: [.features[] | select(test($re))]}] as $checked
             | if $r.effect == "forbid" then
-                {applies: true, findings: ([$checked[] | .line as $l | .fp as $fp | .on[]
+                ($checked | reduce .[] as $c ({}; reduce $c.on[] as $f (.; .[$c.line.key][$f] += [$c.line.i | tostring]))) as $at
+                | {applies: true, findings: ([$checked[] | .line as $l | .fp as $fp | .on[]
                     | {kind: "feature", pattern: "\($fp.krate):\($fp.feature)", package: $l.key, feature: ., path: $l.path}]
-                    | unique_in_order([.package, .feature]))}
+                    | unique_in_order([.package, .feature]) | map(. + {lines: ($at[.package][.feature] | unique)}))}
               else
                 {applies: (($checked | length) > 0), findings: ([$checked[] | select(.on == [])
                     | {kind: "missing-feature", pattern: "\(.fp.krate):\(.fp.feature)", package: .line.key, feature: .fp.feature, path: .line.path}]
@@ -193,17 +211,19 @@ RS_RULES_JQ='
         and ($package | capture("^(?:(?:path|git):)?(?<name>[^@]+)@(?<version>.+)$")) as $p
             | any(.for[]; split("@") as $f | ($p.name | glob_match($f[0])) and (($f | length) == 1 or $f[1] == $p.version)));
     # The first waiver that accepts a finding. One with via accepts a package
-    # only where every direct dependent that breaks the rule matches it, and
-    # never a root of the graph (such as a workspace member another member also
-    # depends on), which nothing above it wraps. A finding none accepts says
-    # why the first that names it does not, or which packages the waivers of
-    # its rule name instead.
-    def waive($waivers; $deps; $roots):
+    # only where every direct dependent on the lines that break the rule (every
+    # one, for a missing feature) matches it, and never a root of the graph
+    # (such as a workspace member another member also depends on), which
+    # nothing above it wraps. A finding none accepts says why the first that
+    # names it does not, or which packages the waivers of its rule name
+    # instead. $cl are the lines contexts gives.
+    def waive($waivers; $cl; $deps; $roots):
         reduce .[] as $v ({violations: [], waived: []};
             if $waivers == [] then .violations += [$v]
             else [$waivers[] | select(names_package($v.package)) | . as $w
                     | if .via == null then {waiver: $w, ok: true}
-                      else ($v.dependents // $deps[$v.package // ""] // []) as $d | (.via | globs_re) as $re
+                      else (if $v.lines then [$v.lines[] | $cl[tonumber] | select(.depth > 0) | .path[-2] | label_name] | unique
+                            else $deps[$v.package // ""] // [] end) as $d | (.via | globs_re) as $re
                         | [$d[] | select(test($re) | not)] as $others
                         | ($v.package != null and ($roots | index($v.package)) != null) as $root
                         | {waiver: $w, ok: (($d | length) > 0 and ($others | length) == 0 and ($root | not)),
@@ -233,21 +253,19 @@ RS_RULES_JQ='
         | ($cl | reduce (.[] | select(.repeat | not)) as $l ({}; .[$l.ctx] += [$l.i | tostring])) as $expanded
         | ($cl | reduce .[] as $l ({}; .[$l.i | tostring] = (if $l.repeat
             then [($expanded[$l.ctx] // [])[] | ($printed[.] // [])[]] | unique else ($printed[$l.i | tostring] // []) end))) as $cchildren
-        | ($cl | reduce .[] as $l ({}; .[$l.ctx] += [$l.i | tostring])) as $occurrences
         | ($cl | map(.key)) as $line_keys
         | ($cl | map(select(.depth == 0) | .i | tostring)) as $croots
-        | ($cl | group_by(.key) | map({key: .[0].key, value: (map({ctx, features}) | unique)}) | from_entries) as $kctx
-        | [$rules[] | . as $r | ($r.disposition // "deny") as $disposition | rule_eval($cl; $names; $cchildren) as $e
+        | [$rules[] | . as $r | ($r.disposition // "deny") as $disposition | rule_eval($cl; $names; {printed: $printed, expanded: $expanded, children: $cchildren}) as $e
             | {rule: $r, disposition: $disposition,
                 applies: (if $disposition == "evidence" then $e.findings != [] else $e.applies end),
                 findings: [$e.findings[] | {rule: $r.id, source: $r.source, disposition: $disposition} + .
                     + {reason: $r.reason, remedy: $r.remedy} | with_notes($r; $parents; $key_names)]}] as $evals
-        # Each context a preset rule flags (a forbidden package, or one with a
+        # Each line a preset rule flags (a forbidden package, or one with a
         # forbidden feature), with the IDs of the rules that flag it. An
         # evidence rule flags nothing: it asks for proof, it does not forbid.
-        | ([$evals[].findings[] | select(.source == "preset" and .disposition != "evidence" and (.kind == "package" or .kind == "feature"))
-            | .rule as $rule | finding_ctx($kctx)[] | {ctx: ., rule: $rule}]
-            | group_by(.ctx) | map({key: .[0].ctx, value: (map(.rule) | unique)}) | from_entries) as $flagged
+        | ([$evals[].findings[] | select(.source == "preset" and .disposition != "evidence")
+            | .rule as $rule | .lines[]? | {line: ., rule: $rule}]
+            | group_by(.line) | map({key: .[0].line, value: (map(.rule) | unique)}) | from_entries) as $flagged
         | [$evals[] | . as $e
             | [$waivers[] | select(.rule == $e.rule.id and $e.rule.source == "preset")] as $waivers
             # The rules whose flagged packages can cover this rule'"'"'s findings:
@@ -256,16 +274,13 @@ RS_RULES_JQ='
                 [$rules[] | select(.source == "preset") | . as $c | select($c.id == $e.rule.id
                     or (($c.covers // []) != [] and ($e.rule.id | test($c.covers | globs_re)))) | $c.id]
                else [] end) as $coverers
-            | ([$e.findings[] | select(.kind == "package" or .kind == "feature")] != [] and $coverers != []) as $coverable
-            # The printed lines of the contexts a covering rule flags.
-            | ([$flagged | to_entries[] | .value |= map(select(. as $id | $coverers | index($id))) | select(.value != [])
-                | .value as $ids | $occurrences[.key][] | {key: ., value: $ids}] | from_entries) as $stop
+            | (any($e.findings[]; .lines != null) and $coverers != []) as $coverable
+            # The lines a covering rule flags.
+            | ($flagged | map_values(map(select(. as $id | $coverers | index($id))) | select(. != []))) as $stop
             | (if $coverable then reach($croots; $cchildren; $stop) else null end) as $open
-            # A finding is covered when none of its contexts is printed on a
-            # line reached without passing a line a covering rule flags.
-            | [$e.findings[] | . + {lines: (if $coverable and (.kind == "package" or .kind == "feature")
-                    then [finding_ctx($kctx)[] | $occurrences[.][]] else null end)}
-                | . + {hidden: (.lines != null and .lines != [] and (any(.lines[]; $open[.]) | not))}] as $found
+            # A finding is covered when none of the lines that break its rule is
+            # reached without passing a line a covering rule flags.
+            | [$e.findings[] | . + {hidden: ($coverable and .lines != null and (any(.lines[]; $open[.]) | not))}] as $found
             | ([$found[] | select(.hidden) | .lines[]] | unique) as $hidden
             # For each covered line, the reported flagged packages above it.
             | (if $hidden == [] then {} else
@@ -273,10 +288,10 @@ RS_RULES_JQ='
                     reach($cchildren[$top] // []; $cchildren; {}) as $below
                     | reduce ($hidden[] | select($below[.])) as $h (.; .[$h] += [{package: $line_keys[$top | tonumber], rule: $stop[$top][0]}]))
               end) as $above
-            | [$found[] | if .hidden then . + {covered_by: ([.lines[] | ($above[.] // [])[]] | unique)} else . end | del(.lines, .hidden)] as $marked
-            | [$marked[] | select(.covered_by != null) | del(.dependents)] as $covered
-            | ([$marked[] | select(.covered_by == null)] | waive($waivers; $deps; $roots)
-                | map_values(map(del(.dependents)))) as $w
+            | [$found[] | if .hidden then . + {covered_by: ([.lines[] | ($above[.] // [])[]] | unique)} else . end | del(.hidden)] as $marked
+            | [$marked[] | select(.covered_by != null) | del(.lines)] as $covered
+            | ([$marked[] | select(.covered_by == null)] | waive($waivers; $cl; $deps; $roots)
+                | map_values(map(del(.lines)))) as $w
             | (if $e.disposition == "evidence" then {violations: [], evidence: $w.violations, waived: $w.waived}
                else $w + {evidence: []} end) as $w
             | {id: $e.rule.id, source: $e.rule.source, disposition: $e.disposition, applies: $e.applies, covered: $covered} + $w] as $evals
