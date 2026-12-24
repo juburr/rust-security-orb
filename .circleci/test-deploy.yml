@@ -614,13 +614,24 @@ jobs:
       - rust-security-orb/tree_forbid:
           working_dir: *crypto-fixture
           preset: fips-aws-lc
+          features: openssl-aws-lc-fips sigv4-fips
+          edges: no-dev
+          target: x86_64-unknown-linux-gnu
+          junit: true
+          run_record: true
+          store_artifacts: false
+          report_name: preset-on-module
+          output_dir: /tmp/workspace/reports/graph
+      - rust-security-orb/tree_forbid:
+          working_dir: *crypto-fixture
+          preset: fips-aws-lc
           features: fips openssl
           edges: no-dev
           target: x86_64-unknown-linux-gnu
           preset_waivers: |
             # openssl and openssl-sys, only where the fixture and openssl link them.
             FIPS-BACKEND-OPENSSL via rso-crypto-fixture, openssl: a test of waivers on a real graph
-            FIPS-EVIDENCE-AWS-LC-MODULE: a test fixture, which ships nothing
+            FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.4: a test fixture, which ships nothing
           unused_waivers: deny
           junit: true
           run_record: true
@@ -669,6 +680,9 @@ jobs:
             grep -q '<testcase classname="tree-forbid.preset.fips-aws-lc" name="FIPS-BUILD-AWS-LC-RS"></testcase>' junit/preset-fips-aws-lc.xml
             jq -e '.verdict == "passed" and .preset.name == "fips-openssl"
               and ([.evidence[] | "\(.rule) \(.package | split("@")[0])"] == ["FIPS-EVIDENCE-OPENSSL-PROVIDER openssl-sys"])' preset-fips-openssl.json
+            # openssl and aws-sigv4 pass with the features that put them on AWS-LC's FIPS module.
+            jq -e '.verdict == "passed" and .violations == [] and ([.evidence[].package | split("@")[0]] == ["aws-lc-fips-sys"])
+              and ([.nodes[].name] | index("openssl-sys") and index("aws-sigv4"))' preset-on-module.json
             jq -e '.verdict == "passed" and ([.waived[].rule] | unique) == ["FIPS-BACKEND-OPENSSL", "FIPS-EVIDENCE-AWS-LC-MODULE"]
               and ([.waived[].package | split("@")[0]] | sort) == ["aws-lc-fips-sys", "openssl"] and ([.covered[].package | split("@")[0]]) == ["openssl-sys"]
               and .evidence == []' preset-waived.json
@@ -725,7 +739,20 @@ jobs:
             jq -e '.outcome == "findings" and .counts.evidence == 1 and .counts.violations == 0' /tmp/evidence/tree-forbid.run-record.json
             bash tests/run_command.sh tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc features=fips edges=no-dev \
               target=x86_64-unknown-linux-gnu unresolved_evidence=deny \
-              preset_waivers="FIPS-EVIDENCE-AWS-LC-MODULE: a test fixture, which ships nothing"
+              preset_waivers="FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.4: a test fixture, which ships nothing"
+            # The waiver is for one version: with another in the graph, the evidence is asked for again.
+            # One without a version stops the step before cargo tree runs.
+            expect_failure "    not waived: preset_waivers waives FIPS-EVIDENCE-AWS-LC-MODULE only for aws-lc-fips-sys@0.13.11, not aws-lc-fips-sys@0.14.4." \
+              tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc features=fips edges=no-dev target=x86_64-unknown-linux-gnu \
+              unresolved_evidence=deny preset_waivers="FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.13.11: a test fixture"
+            expect_failure "ERROR: preset_waivers waives FIPS-EVIDENCE-AWS-LC-MODULE without a version." tree_forbid \
+              working_dir=tests/fixtures/crypto preset=fips-aws-lc features=fips preset_waivers="FIPS-EVIDENCE-AWS-LC-MODULE: a test fixture"
+            # openssl on AWS-LC's FIPS module is another preset's library for fips-openssl, and aws-sigv4
+            # without its aws-lc-rs-fips feature signs in pure Rust.
+            expect_failure "ERROR: FIPS-BACKEND-AWS-LC: " tree_forbid working_dir=tests/fixtures/crypto preset=fips-openssl \
+              features=openssl-aws-lc-fips edges=no-dev target=x86_64-unknown-linux-gnu
+            expect_failure "ERROR: FIPS-AUTH-AWS-SIGV4 (review): " tree_forbid working_dir=tests/fixtures/crypto preset=fips-aws-lc \
+              features="fips sigv4" edges=no-dev target=x86_64-unknown-linux-gnu
             # smallvec gone without the default feature, with if_absent fail.
             expect_failure "smallvec is not in the graph" tree_expect working_dir=tests/fixtures/app no_default_features=true \
               invert=smallvec depth=1 expected="smallvec@1.6.0 path:rso-fixture@0.1.0"

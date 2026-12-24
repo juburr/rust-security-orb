@@ -55,7 +55,7 @@ SCALARS=(
     INVERT REACHABLE REACHABLE_FROM SUBJECT spec id value word prefix class mode command
     # A preset's name, title, tier and documentation URL, and one waiver's
     # via list, which its author writes on one line.
-    title tier docs via
+    title tier docs via waived_for
     # Verdicts, outcomes, flags and the messages that explain them.
     verdict outcome reason IF_ABSENT REQUIRE_REASONS match present EVALUATED LEVEL UNUSED_LEVEL RS_UNUSED_WAIVERS RS_UNRESOLVED_EVIDENCE EVIDENCE_LEVEL
     # Versions, hashes, times and CI identifiers.

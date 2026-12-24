@@ -118,7 +118,7 @@ Add the orb, install the tools, check the project. Copy this into `.circleci/con
 version: 2.1
 
 orbs:
-  rust-security: juburr/rust-security-orb@0.4.0
+  rust-security: juburr/rust-security-orb@0.5.0
 
 jobs:
   security:
@@ -159,12 +159,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # cargo-audit, cargo-deny and cargo-auditable, verified.
-      - uses: juburr/rust-security-orb/actions/install@v0.4.0
-      - uses: juburr/rust-security-orb/actions/fetch_advisory_db@v0.4.0
-      - uses: juburr/rust-security-orb/actions/audit@v0.4.0
+      - uses: juburr/rust-security-orb/actions/install@v0.5.0
+      - uses: juburr/rust-security-orb/actions/fetch_advisory_db@v0.5.0
+      - uses: juburr/rust-security-orb/actions/audit@v0.5.0
         with:
           no_fetch: "true"
-      - uses: juburr/rust-security-orb/actions/deny@v0.4.0
+      - uses: juburr/rust-security-orb/actions/deny@v0.5.0
 ```
 
 Each check fails the job on what it finds and uploads its reports from `/tmp/rust-security-reports` as a workflow artifact, even when it fails. GitHub's runners come with Rust, which `deny` and the tools built from crates use. See [GitHub Actions](#-github-actions) for how the actions map to the orb's commands.
@@ -460,10 +460,10 @@ Pick the preset for your module:
 
 | Preset | For | Forbids | Requires | Asks for evidence of |
 | --- | --- | --- | --- | --- |
-| `fips-aws-lc` | AWS-LC's FIPS module, through `aws-lc-rs` (usually as rustls's provider) | `ring`, OpenSSL, `native-tls`, BoringSSL, libsodium, other rustls providers and libraries | `aws-lc-rs` and `rustls` with their `fips` features, wherever they are in the graph | which AWS-LC module the build links (`FIPS-EVIDENCE-AWS-LC-MODULE`) |
+| `fips-aws-lc` | AWS-LC's FIPS module, through `aws-lc-rs` (usually as rustls's provider) or `openssl` with its `aws-lc-fips` feature | `ring`, OpenSSL and `native-tls` (unless `openssl`'s `aws-lc-fips` feature is on), BoringSSL, libsodium, other rustls providers and libraries | `aws-lc-rs` and `rustls` with their `fips` features, wherever they are in the graph (for rustls 0.24, `rustls-aws-lc-rs`'s) | which AWS-LC module the build links (`FIPS-EVIDENCE-AWS-LC-MODULE`) |
 | `fips-openssl` | The system's OpenSSL with its FIPS provider, through `openssl`, `native-tls` or rustls with `rustls-openssl` | `ring`, AWS-LC, BoringSSL, libsodium, other rustls providers and libraries, and an OpenSSL compiled into the build (`openssl-src`, the `vendored` features) | `rustls-openssl` wherever rustls is in the graph | that OpenSSL runs a validated FIPS provider (`FIPS-EVIDENCE-OPENSSL-PROVIDER`) |
 
-Both presets also flag well-known clients that authenticate, sign or encrypt in pure Rust, outside the module: PostgreSQL's SCRAM password exchange (tokio-postgres, sqlx), MySQL's and MongoDB's, NATS NKeys, AWS request signing (`aws-sigv4`), NTLM, JWTs and OpenID Connect tokens verified in pure Rust, WebAuthn, SSH (`russh`, `thrussh`), OpenPGP (rPGP, and Sequoia's backends outside the module), age, Noise (`snow`'s built-in resolvers), PKCS#12 key stores, and signed or private cookies. [docs/presets.md](docs/presets.md) lists every rule, with why it matters, how to fix it, its references, the crate versions its claims were checked against, and notes for the common clients it reaches through, generated from the catalog the command reads.
+Both presets also flag well-known clients that authenticate, sign or encrypt in pure Rust, outside the module: PostgreSQL's SCRAM password exchange (tokio-postgres, sqlx), MySQL's and MongoDB's, NATS NKeys, AWS request signing (`aws-sigv4`, unless its `aws-lc-rs-fips` feature is on), NTLM, JWTs and OpenID Connect tokens verified in pure Rust, WebAuthn, SSH (`russh`, `thrussh`), OpenPGP (rPGP, and Sequoia's backends outside the module), age, Noise (`snow`'s built-in resolvers), PKCS#12 key stores, and signed or private cookies. [docs/presets.md](docs/presets.md) lists every rule, with why it matters, how to fix it, its references, the crate versions its claims were checked against, and notes for the common clients it reaches through, generated from the catalog the command reads.
 
 A violation is reported with the path to it, why it matters, how to fix it and the notes for the clients above it, in the log, the JSON report, JUnit and the run record:
 
@@ -481,7 +481,7 @@ Each rule has a disposition. Most deny: a violation fails the step until it is f
 
 A crate that only another flagged crate brings in is reported as covered by it, not as a violation of its own, when that crate's rule covers it: every rule covers its own findings, a client's or library's rule covers the pure-Rust primitives beneath it, and `FIPS-BACKEND-NATIVE-TLS` covers the OpenSSL it brings in. So `russh` is one violation, not twenty, and removing or waiving it settles the primitives beneath it, but never another rule's library: `ring` beneath a waived `russh` or `mongodb` is still `ring`'s violation.
 
-`preset_tier: strict` adds rules against pure-Rust implementations of cryptographic algorithms (RustCrypto's hashes, ciphers, MACs and signatures) and random number sources outside the module (`getrandom`, `rand`'s ChaCha). Those are in most graphs for reasons other than security, such as `sha2` for a migration checksum or `getrandom` for a hash seed, so the strict tier expects waivers. A waiver accepts a rule's violations, by rule ID, with a reason, and `via` limits it to a package whose every direct dependent it names, as cargo-deny's `wrappers` do:
+`preset_tier: strict` adds rules against pure-Rust implementations of cryptographic algorithms (RustCrypto's hashes, ciphers, MACs and signatures) and random number sources outside the module (`getrandom`, `rand`'s ChaCha). Those are in most graphs for reasons other than security, such as `sha2` for a migration checksum or `getrandom` for a hash seed, so the strict tier expects waivers. A waiver accepts a rule's violations, by rule ID, with a reason. `for` limits it to the packages it names, at one version with `name@version`, and `via` to a package whose every direct dependent it names, as cargo-deny's `wrappers` do:
 
 ```yaml
     preset: fips-aws-lc
@@ -492,14 +492,17 @@ A crate that only another flagged crate brings in is reported as covered by it, 
       FIPS-PRIMITIVE-HASH via postgres-protocol, tokio-postgres-rustls: SCRAM and its channel binding, accepted above
       FIPS-PRIMITIVE-CHACHA via rand: rand makes no secret values; keys and tokens come from aws_lc_rs::rand
       FIPS-PRIMITIVE-RANDOM via rand: as above
-      FIPS-EVIDENCE-AWS-LC-MODULE: the release's build log shows the certified module, kept with the release
+      FIPS-BACKEND-OTHER for cryptoxide: hashes cache keys; nothing relies on it for security
+      FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.6: the release's build log shows the certified module, kept with the release
 ```
 
-A waived violation passes, and is listed with its reason in the JSON report, as a skipped JUnit case and in the run record. A waiver for a rule the preset doesn't check at its tier, or without a reason, fails the step, and one that accepted nothing is reported (`unused_waivers`: `allow`, `warn` by default, or `deny`). A violation a `via` waiver doesn't cover says which other package depends on it, or that it is a root of the graph itself, such as a workspace member another member also depends on. Waivers are yours to write: the presets hold the rules every user of a module shares, and your own policy, such as crates your organization forbids beyond them, goes in `forbidden_packages`, `forbidden_features` or cargo-deny's `[bans]`.
+A rule that lists several libraries, such as `FIPS-BACKEND-OTHER`, is waived for all of them without `for`, so name the one you reviewed; a rule can have several waivers, each with its own `for`. Evidence about AWS-LC's module holds for one version of `aws-lc-fips-sys`, which decides the module it bundles, so a waiver of `FIPS-EVIDENCE-AWS-LC-MODULE` must name that version, and an update asks for the evidence again.
 
-Which module a build links is decided when it is built, not by the graph. `aws-lc-fips-sys` builds its bundled AWS-LC source (AWS-LC FIPS 4.2.0 in 0.14.4) unless it is pointed at a separately built module, and a certificate covers one exact version built as its security policy says, such as AWS-LC FIPS 4.0.0 (certificate #5596). So `FIPS-EVIDENCE-AWS-LC-MODULE` asks you to show it, for example by building the certified module and pointing `aws-lc-fips-sys` at it with `AWS_LC_FIPS_SYS_SYSTEM_DIR`, and checking `awslc_version_string()` and `aws_lc_rs::try_fips_mode()` in the shipped binary. Likewise, whether OpenSSL loads a validated FIPS provider is the system's configuration, which `FIPS-EVIDENCE-OPENSSL-PROVIDER` asks you to show.
+A waived violation passes, and is listed with its reason in the JSON report, as a skipped JUnit case and in the run record. A waiver for a rule the preset doesn't check at its tier, or without a reason, fails the step, and one that accepted nothing is reported (`unused_waivers`: `allow`, `warn` by default, or `deny`). A violation a waiver doesn't cover says why: which packages its `for` names, which other package depends on it, or that it is a root of the graph itself, such as a workspace member another member also depends on. Waivers are yours to write: the presets hold the rules every user of a module shares, and your own policy, such as crates your organization forbids beyond them, goes in `forbidden_packages`, `forbidden_features` or cargo-deny's `[bans]`.
 
-A preset reads the dependency graph. It can't tell whether the program selects the FIPS provider at run time (check `aws_lc_rs::try_fips_mode()`, or `ClientConfig::fips()` and `ServerConfig::fips()`, at startup; for OpenSSL, `EVP_default_properties_is_fips_enabled`), whether a crate it permits is used for a security purpose, or what a C library a `-sys` crate links (libpq, librdkafka, libssh2, libcurl) does inside, with whichever backend it was built on. The lists of providers and libraries can't be complete. With `aws-lc-rs`'s `fips` feature, the non-FIPS `aws-lc-sys` can stay in the graph beside `aws-lc-fips-sys`. Passing is one piece of evidence for an assessment, not a FIPS 140 validation: pair it with a check of the shipped binary. Each preset has a revision, raised whenever its rules change what they check, and the run record names it with the SHA-256 of the catalog, so an assessor can tell exactly which rules a build passed. A new rule can fail a build that passed before, so read the release notes when you update the orb.
+Which module a build links is decided when it is built, not by the graph. `aws-lc-fips-sys` builds its bundled AWS-LC source (AWS-LC FIPS 4.3.0 in 0.14.6, 3.1.0 in 0.13.11) unless it is pointed at a separately built module, and a certificate covers one exact version built as its security policy says, such as AWS-LC FIPS 4.0.0 (certificate #5596, the static module) or 3.1.0 (#5314). A bundled source of a certified version isn't by itself the validated module: the security policy also says how to build it. So `FIPS-EVIDENCE-AWS-LC-MODULE` asks you to show it, for example by building the certified module and pointing `aws-lc-fips-sys` at it with `AWS_LC_FIPS_SYS_SYSTEM_DIR`, and checking `awslc_version_string()` and `aws_lc_rs::try_fips_mode()` in the shipped binary. Likewise, whether OpenSSL loads a validated FIPS provider is the system's configuration, which `FIPS-EVIDENCE-OPENSSL-PROVIDER` asks you to show.
+
+A preset reads the dependency graph. It can't tell whether the program selects the FIPS provider at run time (check `aws_lc_rs::try_fips_mode()`, or `ClientConfig::fips()` and `ServerConfig::fips()`, at startup; for OpenSSL, `EVP_default_properties_is_fips_enabled`), whether a crate it permits is used for a security purpose, or what a C library a `-sys` crate links (libpq, librdkafka, libssh2, libcurl) does inside, with whichever backend it was built on. The lists of providers and libraries can't be complete. With `aws-lc-rs`'s `fips` feature, the non-FIPS `aws-lc-sys` can stay in the graph beside `aws-lc-fips-sys`, so `fips-aws-lc` accepts it beneath `aws-lc-rs` and `openssl-sys` and flags it for review beneath anything else. Passing is one piece of evidence for an assessment, not a FIPS 140 validation: pair it with a check of the shipped binary. Each preset has a revision, raised whenever its rules change what they check, and the run record names it with the SHA-256 of the catalog, so an assessor can tell exactly which rules a build passed. A new rule can fail a build that passed before, so read the release notes when you update the orb.
 
 ### Keep Evidence for an Assessor
 
@@ -676,7 +679,7 @@ Fails when the dependency graph `cargo tree` resolves for a selection holds a fo
 | `forbidden_features` | *(empty)* | Features that must not be enabled, as `crate:feature`, with the same wildcards on both sides, such as `rpc-kit:transport-*-client*`. Every occurrence of the crate counts. |
 | `preset` | *(empty)* | A set of named rules the orb maintains to check as well: `fips-aws-lc` or `fips-openssl`. See [docs/presets.md](docs/presets.md). |
 | `preset_tier` | `standard` | `standard`, or `strict`, which adds the preset's strict rules. |
-| `preset_waivers` | *(empty)* | Violations of the preset's rules to accept, decisions its review rules need, or where the evidence its evidence rules ask for is kept, a line each: `RULE-ID: reason`, or `RULE-ID via PACKAGE[, PACKAGE...]: reason` to accept a package only where every direct dependent is one `via` names and it isn't a root of the graph. Lines starting with `#` are comments; nothing is expanded. |
+| `preset_waivers` | *(empty)* | Violations of the preset's rules to accept, decisions its review rules need, or where the evidence its evidence rules ask for is kept, a line each: `RULE-ID: reason`. After the ID, `for PACKAGE[@VERSION][, ...]` limits it to the packages (and version) it names, and `via PACKAGE[, ...]` accepts a package only where every direct dependent that breaks the rule is one `via` names and it isn't a root of the graph (with both, `for` first). A waiver of `FIPS-EVIDENCE-AWS-LC-MODULE` must name the version. Lines starting with `#` are comments; nothing is expanded. |
 | `unresolved_evidence` | `warn` | Evidence a preset's evidence rule asks for that no waiver records: `warn` reports it and passes, `deny` fails the step, as a release gate should. |
 | `unused_waivers` | `warn` | A waiver that accepted nothing: `allow`, `warn` or `deny` (fails the step). With `warn` or `deny`, JUnit has a `<report_name>-waivers` suite with a skipped or failed case for each. |
 | `only_if_reachable`, `only_if_reachable_from` | *(empty)* | Run the check only when the package `only_if_reachable` names is in the graph of `only_if_reachable_from` (or of the selection), with the same features, target and edges. Otherwise the check is skipped, and the JSON report, JUnit and run record (`outcome: skipped`) say so. |
@@ -735,25 +738,25 @@ Each of the orb's commands has a GitHub Action of the same name. The actions run
 
 | Action | Orb command |
 | --- | --- |
-| `juburr/rust-security-orb/actions/install@v0.4.0` | [`rust-security/install`](#rust-securityinstall) |
-| `juburr/rust-security-orb/actions/install_cargo_audit@v0.4.0`, `install_cargo_deny`, `install_cargo_auditable`, `install_cargo_cyclonedx`, `install_cargo_vet`, `install_rust_audit_info`, `install_auditable2cdx` | [`rust-security/install_<tool>`](#rust-securityinstall_tool) |
-| `juburr/rust-security-orb/actions/fetch_advisory_db@v0.4.0` | [`rust-security/fetch_advisory_db`](#rust-securityfetch_advisory_db) |
-| `juburr/rust-security-orb/actions/audit@v0.4.0` | [`rust-security/audit`](#rust-securityaudit) |
-| `juburr/rust-security-orb/actions/audit_bin@v0.4.0` | [`rust-security/audit_bin`](#rust-securityaudit_bin) |
-| `juburr/rust-security-orb/actions/deny@v0.4.0` | [`rust-security/deny`](#rust-securitydeny) |
-| `juburr/rust-security-orb/actions/licenses@v0.4.0` | [`rust-security/licenses`](#rust-securitylicenses) |
-| `juburr/rust-security-orb/actions/auditable_build@v0.4.0` | [`rust-security/auditable_build`](#rust-securityauditable_build) |
-| `juburr/rust-security-orb/actions/verify_auditable@v0.4.0` | [`rust-security/verify_auditable`](#rust-securityverify_auditable) |
-| `juburr/rust-security-orb/actions/sbom@v0.4.0` | [`rust-security/sbom`](#rust-securitysbom) |
-| `juburr/rust-security-orb/actions/vet@v0.4.0` | [`rust-security/vet`](#rust-securityvet) |
-| `juburr/rust-security-orb/actions/tree_forbid@v0.4.0` | [`rust-security/tree_forbid`](#rust-securitytree_forbid) |
-| `juburr/rust-security-orb/actions/tree_expect@v0.4.0` | [`rust-security/tree_expect`](#rust-securitytree_expect) |
-| `juburr/rust-security-orb/actions/store_reports@v0.4.0` | [`rust-security/store_reports`](#rust-securitystore_reports) |
+| `juburr/rust-security-orb/actions/install@v0.5.0` | [`rust-security/install`](#rust-securityinstall) |
+| `juburr/rust-security-orb/actions/install_cargo_audit@v0.5.0`, `install_cargo_deny`, `install_cargo_auditable`, `install_cargo_cyclonedx`, `install_cargo_vet`, `install_rust_audit_info`, `install_auditable2cdx` | [`rust-security/install_<tool>`](#rust-securityinstall_tool) |
+| `juburr/rust-security-orb/actions/fetch_advisory_db@v0.5.0` | [`rust-security/fetch_advisory_db`](#rust-securityfetch_advisory_db) |
+| `juburr/rust-security-orb/actions/audit@v0.5.0` | [`rust-security/audit`](#rust-securityaudit) |
+| `juburr/rust-security-orb/actions/audit_bin@v0.5.0` | [`rust-security/audit_bin`](#rust-securityaudit_bin) |
+| `juburr/rust-security-orb/actions/deny@v0.5.0` | [`rust-security/deny`](#rust-securitydeny) |
+| `juburr/rust-security-orb/actions/licenses@v0.5.0` | [`rust-security/licenses`](#rust-securitylicenses) |
+| `juburr/rust-security-orb/actions/auditable_build@v0.5.0` | [`rust-security/auditable_build`](#rust-securityauditable_build) |
+| `juburr/rust-security-orb/actions/verify_auditable@v0.5.0` | [`rust-security/verify_auditable`](#rust-securityverify_auditable) |
+| `juburr/rust-security-orb/actions/sbom@v0.5.0` | [`rust-security/sbom`](#rust-securitysbom) |
+| `juburr/rust-security-orb/actions/vet@v0.5.0` | [`rust-security/vet`](#rust-securityvet) |
+| `juburr/rust-security-orb/actions/tree_forbid@v0.5.0` | [`rust-security/tree_forbid`](#rust-securitytree_forbid) |
+| `juburr/rust-security-orb/actions/tree_expect@v0.5.0` | [`rust-security/tree_expect`](#rust-securitytree_expect) |
+| `juburr/rust-security-orb/actions/store_reports@v0.5.0` | [`rust-security/store_reports`](#rust-securitystore_reports) |
 
 To upload the advisories to GitHub code scanning (the job needs `permissions: security-events: write`), point the upload at the SARIF report:
 
 ```yaml
-      - uses: juburr/rust-security-orb/actions/deny@v0.4.0
+      - uses: juburr/rust-security-orb/actions/deny@v0.5.0
         with:
           report_only: "true"
       - uses: github/codeql-action/upload-sarif@v4
@@ -766,7 +769,7 @@ To persist the advisory database for later jobs, as [Fetch the Advisory Database
 
 How they differ from the orb's commands:
 
-- **Versions.** An action is referenced by the repository's release tag, such as `v0.4.0`, the same tag the orb is published from. There is no moving major tag yet. For the strongest pinning, use the tag's commit SHA: `juburr/rust-security-orb/actions/deny@<sha> # v0.4.0`.
+- **Versions.** An action is referenced by the repository's release tag, such as `v0.5.0`, the same tag the orb is published from. There is no moving major tag yet. For the strongest pinning, use the tag's commit SHA: `juburr/rust-security-orb/actions/deny@<sha> # v0.5.0`.
 - **Inputs are strings.** Write booleans and numbers quoted, such as `report_only: "true"` or `depth: "1"`. The scripts check every boolean and enum themselves.
 - **Environment variables.** The orb expands `$NAME` in its parameters with the CircleCI CLI, which GitHub's runners don't have, so the actions take values as they are. Use GitHub's expressions instead, such as `binaries: ${{ runner.temp }}/dist/*`.
 - **Artifacts.** A command that stores artifacts uploads `output_dir` with [`actions/upload-artifact`](https://github.com/actions/upload-artifact), even when the step fails, as an artifact named `rust-security-reports-<report_name>-` and a random suffix, since artifact names must be unique in a workflow run; `store_reports` names it after `output_dir`'s last directory instead. Give `store_reports` `if: always()`, so it uploads after a failed check. There is no Tests tab: JUnit files are in `output_dir/junit/`, for any JUnit report action.

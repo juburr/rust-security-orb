@@ -3149,6 +3149,171 @@ check "a pre-release is before its release: 1.0.0-beta.1 is below 1.0" said "for
 check "build metadata doesn't count: 1.0.0+build.5 is 1.0.0" not_said "oldpkg@1.0.0+build.5"
 check "an older release is found" said "forbidden: oldpkg@0.9.9 (T-C-OLD)"
 
+begin "tree_forbid: what a rule accepts"
+# T-D-LIB forbids lib, lib-sys and tls unless lib-sys, there or beneath, has
+# its fips feature, with lib-sys itself only beneath lib or tls.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|fips" "2lib-sys v1.0.0|fips" "3prim v0.1.0|" \
+    "1tls v1.0.0|" "2lib v1.0.0|fips (*)" "2lib-sys v1.0.0|fips (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_JUNIT=true
+check "a feature that puts a library on the module accepts it, and what builds on it" succeeded
+check "its rule passes" json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-D-LIB") | "\(.status) \(.violations)"' "passed 0"
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_PRESET_TIER=strict
+check "an accepted package covers nothing beneath it" said "forbidden: prim@0.1.0 (T-D-PRIM), reached by work v0.1.0 -> lib v1.0.0 -> lib-sys v1.0.0 -> prim v0.1.0"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|" "2lib-sys v1.0.0|other" "1tls v1.0.0|" "2lib v1.0.0| (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "without the feature it is forbidden" said "forbidden: lib@1.0.0 (T-D-LIB), reached by work v0.1.0 -> lib v1.0.0"
+check "and so is what builds on it" said "forbidden: tls@1.0.0 (T-D-LIB)"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1tls v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "and so is one that doesn't use the crate at all, as on another platform" said "forbidden: tls@1.0.0 (T-D-LIB)"
+# Two contexts of lib-sys, one of them without the feature: each package is
+# judged where it is.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|fips" "2lib-sys v1.0.0|fips" "1helper v0.1.0|" "2lib v1.0.0|" "3lib-sys v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "a context without the feature is forbidden, with its own path" \
+    said "forbidden: lib@1.0.0 (T-D-LIB), reached by work v0.1.0 -> helper v0.1.0 -> lib v1.0.0"
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LIB via helper: build time only"
+check "and a via waiver counts only the dependents that break the rule" succeeded
+check "listing it" said "waived: lib@1.0.0 (T-D-LIB) via helper: build time only"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|fips" "2lib-sys v1.0.0|fips" "1ssh-sys v1.0.0|" "2lib-sys v1.0.0|fips (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "the crate with the feature is still forbidden beneath a package the rule doesn't name" \
+    said "forbidden: lib-sys@1.0.0 (T-D-LIB), reached by work v0.1.0 -> ssh-sys v1.0.0 -> lib-sys v1.0.0"
+check "alone" said "breaks 1 rule(s) of preset test-d (revision 1, standard tier), with 1 violation(s)."
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LIB via lib: x"
+check "which a waiver for an accepted dependent doesn't accept" \
+    said "    not waived: the waiver for T-D-LIB covers it only via lib, but it is also a direct dependency of ssh-sys."
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LIB via ssh-sys: links the module, checked with ldd"
+check "and one for that package does" succeeded
+# Only the lines that break the rule cover what is beneath them: a waiver of
+# one context, or of one dependent, doesn't settle what an accepted one brings
+# in, though it is the same package.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|" "2lib-sys v1.0.0|" "2prim v0.1.0|" \
+    "1helper v0.1.0|" "2lib v1.0.0|fips" "3lib-sys v1.0.0|fips" "3prim v0.1.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=T-D-LIB: reviewed"
+check "a waived context doesn't cover what is beneath an accepted one" said "forbidden: prim@0.1.0 (T-D-PRIM)"
+check "though the waiver accepts the library" said "waived: lib@1.0.0 (T-D-LIB): reviewed"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|fips" "2lib-sys v1.0.0|fips" "3prim v0.1.0|" \
+    "1ssh-sys v1.0.0|" "2lib-sys v1.0.0|fips (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=T-D-LIB via ssh-sys: reviewed"
+check "and a waived dependent doesn't cover what is beneath an accepted one" said "forbidden: prim@0.1.0 (T-D-PRIM)"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1tls v1.0.0|" "2lib-sys v1.0.0|" "1lib v1.0.0|fips" "2lib-sys v1.0.0|fips"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "a finding only beneath a flagged package is covered, though an accepted context is elsewhere" \
+    json_is "${CASE}/out/tree-forbid.json" '"\([.violations[].package]) \([.covered[].package])"' '["tls@1.0.0"] ["lib-sys@1.0.0"]'
+# Cargo's host and target builds of lib, with the same features: a repeated
+# line can be either, so what builds on it is accepted only if both are.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1lib v1.0.0|" "2lib-sys v1.0.0|fips" "1helper v0.1.0|" "2lib v1.0.0|" "3other v0.1.0|" \
+    "1tls v1.0.0|" "2lib v1.0.0| (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "a build without the crate is forbidden" said "forbidden: lib@1.0.0 (T-D-LIB), reached by work v0.1.0 -> helper v0.1.0 -> lib v1.0.0"
+check "and so is what may be built on it" said "forbidden: tls@1.0.0 (T-D-LIB)"
+check "and the report holds none of the engine's own fields" \
+    json_is "${CASE}/out/tree-forbid.json" '[.violations[], .covered[]] | map(has("lines") or has("hidden")) | any' false
+
+# T-D-RAW allows raw-sys beneath raw only.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1raw v1.0.0|" "2raw-sys v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "a package is accepted beneath one allowed_via names" succeeded
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1raw v1.0.0|" "2raw-sys v1.0.0|" "1direct v1.0.0|" "2raw-sys v1.0.0| (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "and flagged where another depends on it, naming that path" said "review: raw-sys@1.0.0 (T-D-RAW), reached by work v0.1.0 -> direct v1.0.0 -> raw-sys v1.0.0"
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-RAW via direct: it only sets a build feature"
+check "a via waiver names only the dependents that aren't allowed" succeeded
+
+# T-D-CORE requires core's fips before 2.0, and T-D-LEGACY forbids feat's
+# legacy before 1.5.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1core v1.9.0|std" "1core v2.0.0-dev.4|std" "1core v2.1.0|std" "1feat v1.4.0|legacy" "1feat v1.5.0|legacy"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "a feature required before a version is required there" said "missing: core@1.9.0 without feature fips (T-D-CORE)"
+check "not in that version's pre-releases" not_said "core@2.0.0-dev.4"
+check "nor after it" not_said "core@2.1.0"
+check "a feature forbidden before a version is forbidden there" said "forbidden: feat@1.4.0 with feature legacy (T-D-LEGACY)"
+check "and not after it" not_said "feat@1.5.0"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1core v2.1.0|std"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d
+check "with no crate at those versions, a rule that requires a feature doesn't apply" \
+    json_is "${CASE}/out/tree-forbid.json" '.rules[] | select(.id == "T-D-CORE") | .status' not-applicable
+
+begin "tree_forbid: waivers for packages and versions"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1acme v1.2.0|" "1acme-sys v1.0.0|" "1acme-new v0.1.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-b PARAM_JUNIT=true PARAM_RUN_RECORD=true "PARAM_PRESET_WAIVERS=$(printf '%s\n' \
+    'T-FORBID-ACME for acme@1.2.0: reviewed at 1.2.0' 'T-FORBID-ACME for acme-s*, acme-x via work: only work uses it' 'T-FORBID-ACME for acme-old: gone')"
+check "a waiver for some packages leaves the rule's others failing" failed
+check "which it names" said "forbidden: acme-new@0.1.0 (T-FORBID-ACME)"
+check "with what the waivers accept" said "    not waived: preset_waivers waives T-FORBID-ACME only for acme-old, acme-s*, acme-x, acme@1.2.0, not acme-new@0.1.0."
+check "it lists them" said "  waiver: T-FORBID-ACME for acme-s*, acme-x via work: only work uses it"
+check "one for a version accepts it" said "waived: acme@1.2.0 (T-FORBID-ACME) for acme@1.2.0: reviewed at 1.2.0"
+check "one with for and via accepts what both name" said "waived: acme-sys@1.0.0 (T-FORBID-ACME) for acme-s*, acme-x via work: only work uses it"
+check "and each is used or not by itself" \
+    said "WARN: preset_waivers waives T-FORBID-ACME for acme-old, which accepted no violation in any graph this step checked. Remove it, or check its rule and the packages it names."
+check "in the report too" json_is "${CASE}/out/tree-forbid.json" '[.waivers[] | "\(.for | join("+"))=\(.used)"] | join(" ")' \
+    "acme@1.2.0=true acme-s*+acme-x=true acme-old=false"
+check "with why the other isn't waived" json_is "${CASE}/out/tree-forbid.json" '.violations[0].waiver_gap | keys | join(",")' for
+check "and the run record" json_is "${CASE}/out/tree-forbid.run-record.json" '[.preset.waivers[] | "\(.for | join("+"))=\(.used)"] | join(" ")' \
+    "acme@1.2.0=true acme-s*+acme-x=true acme-old=false"
+check "JUnit names the unused one" file_has "${CASE}/out/junit/tree-forbid.xml" 'classname="tree-forbid.unused-waiver" name="T-FORBID-ACME for acme-old"'
+run tree_forbid.sh PARAM_PRESET=test-b PARAM_JUNIT=true "PARAM_PRESET_WAIVERS=$(printf '%s\n' \
+    'T-FORBID-ACME for acme@1.2.0: reviewed at 1.2.0' 'T-FORBID-ACME for acme-*: test doubles')"
+check "waivers that together name every package pass the rule" succeeded
+check "and JUnit has each one's reason" file_has "${CASE}/out/junit/tree-forbid.xml" \
+    'name="T-FORBID-ACME"><skipped message="waived for acme@1.2.0: reviewed at 1.2.0; waived for acme-*: test doubles"/>'
+run tree_forbid.sh PARAM_PRESET=test-b "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME for acme via other: x' 'T-FORBID-ACME for acme*: y')"
+check "a package two waivers name is accepted when either accepts it" succeeded
+check "by the one that does" said "waived: acme@1.2.0 (T-FORBID-ACME) for acme*: y"
+
+# A via waiver of a forbidden feature counts the dependents of the contexts
+# that have it.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1helper v0.1.0|" "2feat v1.4.0|legacy" "1other v0.1.0|" "2feat v1.4.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LEGACY via helper: build time only"
+check "a via waiver counts only the dependents of the contexts with a forbidden feature" succeeded
+run tree_forbid.sh PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-LEGACY via other: x"
+check "and needs the one that has it" said "covers it only via other, but it is also a direct dependency of helper."
+
+# T-D-EVIDENCE's waivers name the version their evidence is for.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1mod-sys v1.0.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_UNRESOLVED_EVIDENCE=deny "PARAM_PRESET_WAIVERS=T-D-EVIDENCE for mod-sys@1.0.0: certificate 1"
+check "evidence for a version is accepted for that version" succeeded
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1mod-sys v1.0.1|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=test-d PARAM_UNRESOLVED_EVIDENCE=deny PARAM_JUNIT=true "PARAM_PRESET_WAIVERS=T-D-EVIDENCE for mod-sys@1.0.0: certificate 1"
+check "and asked for again after an update" failed
+check "saying so" said "ERROR: T-D-EVIDENCE needs evidence from outside the graph (mod-sys@1.0.1)"
+check "and which version the waiver is for" said "    not waived: preset_waivers waives T-D-EVIDENCE only for mod-sys@1.0.0, not mod-sys@1.0.1."
+
 begin "tree_forbid: the graph a preset checks"
 tree_case
 tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1serde v1.0.200|std"
@@ -3181,7 +3346,7 @@ refuses() {
     check "refuses $*" said "ERROR: ${message}"
     check "before running cargo tree" not_called_with cargo tree
 }
-refuses "preset must be one of test-a, test-b, test-c, or empty, not 'nope'." PARAM_PRESET=nope
+refuses "preset must be one of test-a, test-b, test-c, test-d, or empty, not 'nope'." PARAM_PRESET=nope
 refuses "preset_tier must be standard or strict, not 'paranoid'." PARAM_PRESET_TIER=paranoid
 refuses "unused_waivers must be allow, warn or deny, not 'off'." PARAM_UNUSED_WAIVERS=off
 refuses "unresolved_evidence must be warn or deny, not 'allow'." PARAM_UNRESOLVED_EVIDENCE=allow
@@ -3196,6 +3361,21 @@ refuses "preset_waivers waives T-FORBID-ACME without a reason." "PARAM_PRESET_WA
 refuses "preset_waivers waives T-FORBID-ACME twice." "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME: one' 'T-FORBID-ACME via work: two')"
 refuses "preset_waivers scopes T-REQUIRE-GUARD with via" "PARAM_PRESET_WAIVERS=T-REQUIRE-GUARD via work: x"
 refuses "preset_waivers' via takes crate names" "PARAM_PRESET_WAIVERS=T-FORBID-ACME via a/b: x"
+refuses "preset_waivers scopes T-REQUIRE-GUARD with for" "PARAM_PRESET_WAIVERS=T-REQUIRE-GUARD for guard: x"
+refuses "preset_waivers' for takes crate names, with * and ? as wildcards, or name@version with a full version, such as aws-lc-fips-sys@0.13.11, separated by commas or spaces, not 'acme@1' (in T-FORBID-ACME)." \
+    "PARAM_PRESET_WAIVERS=T-FORBID-ACME for acme@1: x"
+refuses "preset_waivers' for takes crate names" "PARAM_PRESET_WAIVERS=T-FORBID-ACME for a/b: x"
+refuses "preset_waivers names packages without their source: leave out path: (in T-FORBID-ACME)" "PARAM_PRESET_WAIVERS=T-FORBID-ACME for path:acme@1.0.0: x"
+refuses "preset_waivers names packages without their source: leave out git: (in T-FORBID-ACME)" "PARAM_PRESET_WAIVERS=T-FORBID-ACME via work, git:acme: x"
+refuses "preset_waivers takes one waiver a line" "PARAM_PRESET_WAIVERS=T-FORBID-ACME for: x"
+refuses "preset_waivers takes one waiver a line" "PARAM_PRESET_WAIVERS=T-FORBID-ACME of acme: x"
+refuses "preset_waivers waives T-FORBID-ACME twice." "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME for acme: one' 'T-FORBID-ACME: two')"
+refuses "preset_waivers waives T-FORBID-ACME twice." "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME: one' 'T-FORBID-ACME for acme: two')"
+refuses "preset_waivers waives T-FORBID-ACME twice for acme." "PARAM_PRESET_WAIVERS=$(printf '%s\n' 'T-FORBID-ACME for acme, acme-sys: one' 'T-FORBID-ACME for acme via work: two')"
+refuses "preset_waivers waives T-D-EVIDENCE without a version." PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-EVIDENCE: x"
+check "saying how to write it" said "  Write it as T-D-EVIDENCE for mod-sys@VERSION: reason, with the version the log shows and your evidence covers."
+refuses "preset_waivers waives T-D-EVIDENCE without a version." PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-EVIDENCE for mod-sys: x"
+refuses "preset_waivers waives T-D-EVIDENCE without a version." PARAM_PRESET=test-d "PARAM_PRESET_WAIVERS=T-D-EVIDENCE for mod-sys@1.0.0, mod-*: x"
 refuses "The preset catalog was not loaded" SCRIPT_TREE_PRESETS_JSON=
 refuses "The preset catalog was not loaded" "SCRIPT_TREE_PRESETS_JSON={}"
 refuses "The shared helpers were not loaded" SCRIPT_TREE_RULES_LIB=
@@ -3229,8 +3409,8 @@ for module in "aws-lc-rs v1.17.4|aws-lc-sys,fips,prebuilt-nasm" "aws-lc-rs v1.19
         said "evidence: ${fips_sys/ v/@} (FIPS-EVIDENCE-AWS-LC-MODULE)"
     check "with a warning" said "WARN: FIPS-EVIDENCE-AWS-LC-MODULE needs evidence from outside the graph (${fips_sys/ v/@})"
 done
-run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_WAIVERS=FIPS-EVIDENCE-AWS-LC-MODULE: the release's build log shows the certified module"
-check "a waiver records where that evidence is" said "waived: aws-lc-fips-sys@0.14.4 (FIPS-EVIDENCE-AWS-LC-MODULE): the release's build log shows the certified module"
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_WAIVERS=FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.4: the release's build log shows the certified module"
+check "a waiver records where that evidence is" said "waived: aws-lc-fips-sys@0.14.4 (FIPS-EVIDENCE-AWS-LC-MODULE) for aws-lc-fips-sys@0.14.4: the release's build log shows the certified module"
 check "with no warning" not_said "needs evidence"
 run tree_forbid.sh PARAM_PRESET=fips-openssl
 check "which fips-openssl fails" failed
@@ -3255,6 +3435,57 @@ run tree_forbid.sh PARAM_PRESET=fips-aws-lc
 check "native-tls's rule covers the OpenSSL beneath it, as its covers says" \
     said "covered, only beneath native-tls@0.2.18: openssl@0.10.82 (FIPS-BACKEND-OPENSSL), openssl-sys@0.9.118 (FIPS-BACKEND-OPENSSL)"
 check "reporting native-tls" said "breaks 1 rule(s) of preset fips-aws-lc"
+
+# openssl's aws-lc-fips feature builds it, and native-tls on it, on the
+# module fips-aws-lc selects, but not a C library that links OpenSSL itself.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1native-tls v0.2.18|" "2openssl v0.10.83|aws-lc-fips,default" \
+    "3openssl-sys v0.9.119|aws-lc-fips" "4aws-lc-fips-sys v0.14.6|default,ssl" "2openssl-sys v0.9.119|aws-lc-fips (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "fips-aws-lc passes openssl and native-tls on AWS-LC's FIPS module" succeeded
+check "asking for that module's evidence" said "evidence: aws-lc-fips-sys@0.14.6 (FIPS-EVIDENCE-AWS-LC-MODULE)"
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "which fips-openssl forbids" said "forbidden: aws-lc-fips-sys@0.14.6 (FIPS-BACKEND-AWS-LC)"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1openssl v0.10.83|aws-lc-fips,default" "2openssl-sys v0.9.119|aws-lc-fips" \
+    "3aws-lc-fips-sys v0.14.6|default,ssl" "1ssh2 v0.9.6|" "2libssh2-sys v0.3.4|" "3openssl-sys v0.9.119|aws-lc-fips (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "a C library beside it still needs a decision" \
+    said "forbidden: openssl-sys@0.9.119 (FIPS-BACKEND-OPENSSL), reached by work v0.1.0 -> ssh2 v0.9.6 -> libssh2-sys v0.3.4 -> openssl-sys v0.9.119"
+
+# aws-sigv4 signs with aws-lc-rs's FIPS build with one of its features.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1aws-sigv4 v1.7.1|aws-lc-rs-fips,sign-http" "2aws-lc-rs v1.20.0|fips" "3aws-lc-fips-sys v0.14.6|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "fips-aws-lc passes aws-sigv4 on aws-lc-rs's FIPS build" succeeded
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1aws-sigv4 v1.7.1|aws-lc-rs,sign-http" "2aws-lc-rs v1.20.0|fips" "3aws-lc-fips-sys v0.14.6|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "and flags it with the feature for the other build" said "review: aws-sigv4@1.7.1 (FIPS-AUTH-AWS-SIGV4)"
+
+# rustls 0.24 has no fips feature: its provider's crate has it.
+for features in "fips,std:succeeded" "aws-lc-sys,std:failed"; do
+    tree_case
+    tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.24.0-dev.4|std" "1rustls-aws-lc-rs v0.24.0-dev.4|${features%:*}" \
+        "2aws-lc-rs v1.20.0|fips" "3aws-lc-fips-sys v0.14.6|" "3aws-lc-sys v0.48.0|"
+    tree_answer '*' graph.txt
+    run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+    check "fips-aws-lc judges rustls 0.24 by rustls-aws-lc-rs's features (${features%:*})" "${features#*:}"
+done
+check "naming the rule" said "missing: rustls-aws-lc-rs@0.24.0-dev.4 without feature fips (FIPS-BUILD-RUSTLS-AWS-LC-RS)"
+
+# aws-lc-sys, the non-FIPS build, stays beneath aws-lc-rs in a FIPS graph.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1aws-lc-rs v1.20.0|fips" "2aws-lc-fips-sys v0.14.6|" "2aws-lc-sys v0.48.0|" \
+    "1mls-rs-crypto-awslc v0.28.2|default,non-fips" "2aws-lc-rs v1.20.0|fips (*)" "2aws-lc-sys v0.48.0| (*)"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "fips-aws-lc flags a crate that uses aws-lc-sys itself" \
+    said "review: aws-lc-sys@0.48.0 (FIPS-BACKEND-AWS-LC-SYS), reached by work v0.1.0 -> mls-rs-crypto-awslc v0.28.2 -> aws-lc-sys v0.48.0"
 
 # The same crate version from two sources: only the registry copy enables
 # private, so what the path copy brings in is no covered finding of it.
@@ -3301,7 +3532,7 @@ for extra in "rustls-ccm" "rustls-wolfcrypt-provider"; do
     tree_answer '*' graph.txt
     for tier in standard strict; do
         run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_TIER=${tier}" \
-            "PARAM_PRESET_WAIVERS=FIPS-EVIDENCE-AWS-LC-MODULE: the build log shows the certified module" PARAM_UNRESOLVED_EVIDENCE=deny
+            "PARAM_PRESET_WAIVERS=FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.4: the build log shows the certified module" PARAM_UNRESOLVED_EVIDENCE=deny
         check "fips-aws-lc at the ${tier} tier fails a correct FIPS graph with ${extra} beside it" failed
         if [[ "${extra}" == rustls-ccm ]]; then
             check "naming the provider extension" said "forbidden: rustls-ccm@0.2.1 (FIPS-BACKEND-RUSTLS-PROVIDERS)"
@@ -3353,7 +3584,7 @@ run tree_forbid.sh PARAM_PRESET=fips-aws-lc
 check "the mongodb driver needs review" said "review: mongodb@3.10.2 (FIPS-AUTH-MONGODB)"
 check "which fails the step until a waiver records it" said "ERROR: FIPS-AUTH-MONGODB (review): "
 run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_WAIVERS=$(printf '%s\n' \
-    'FIPS-AUTH-MONGODB: X.509 authentication only' 'FIPS-EVIDENCE-AWS-LC-MODULE: the build log')"
+    'FIPS-AUTH-MONGODB: X.509 authentication only' 'FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.4: the build log')"
 check "waiving the mongodb driver doesn't accept the ring beneath it" failed
 check "which is reported as ring's" said "forbidden: ring@0.17.14 (FIPS-BACKEND-RING), reached by work v0.1.0 -> mongodb v3.10.2 -> rustls v0.23.46 -> ring v0.17.14"
 check "with the driver waived" said "waived: mongodb@3.10.2 (FIPS-AUTH-MONGODB): X.509 authentication only"

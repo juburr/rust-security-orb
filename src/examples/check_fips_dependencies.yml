@@ -6,15 +6,16 @@ description: >
   same for the system's OpenSSL). Each violation names its rule, the path to it,
   why it matters and how to fix it, and the log says what to show from outside
   the graph, such as which AWS-LC module the build links; a waiver records where
-  that evidence is kept. The strict tier adds rules against pure-Rust
-  cryptographic algorithms; a waiver accepts one, with a reason, only beneath
-  the package via names. A preset reads the graph, not how the program uses it:
-  passing is one piece of evidence for an assessment, not a FIPS 140 validation.
+  that evidence is kept, for the aws-lc-fips-sys version it covers. The strict
+  tier adds rules against pure-Rust cryptographic algorithms; a waiver accepts
+  one, with a reason, only beneath the package via names. A preset reads the
+  graph, not how the program uses it: passing is one piece of evidence for an
+  assessment, not a FIPS 140 validation.
 
 usage:
   version: 2.1
   orbs:
-    rust-security: juburr/rust-security-orb@0.4.0
+    rust-security: juburr/rust-security-orb@0.5.0
   jobs:
     fips:
       docker:
@@ -40,7 +41,7 @@ usage:
             unresolved_evidence: deny
             preset_waivers: |
               FIPS-PRIMITIVE-HASH via cache-key: SHA-256 names cached artifacts; nothing relies on it for security.
-              FIPS-EVIDENCE-AWS-LC-MODULE: the release's build log shows the certified module, kept with the release.
+              FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.6: the release's build log shows the certified module, kept with the release.
             unused_waivers: deny
             junit: true
             run_record: true

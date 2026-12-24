@@ -28,6 +28,15 @@
       ],
       "revision": 1,
       "rules_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "test-d": {
+      "title": "Test D",
+      "summary": "A preset for what a rule accepts, versions on feature rules, and waivers by package and version.",
+      "caveats": [
+        "None."
+      ],
+      "revision": 1,
+      "rules_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   },
   "rules": [
@@ -329,6 +338,120 @@
       ],
       "reason": "rng is not the module's generator.",
       "remedy": "Draw from the module.",
+      "references": []
+    },
+    {
+      "id": "T-D-LIB",
+      "title": "lib outside the module",
+      "presets": [
+        "test-d"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "packages": [
+        "lib",
+        "lib-sys",
+        "tls"
+      ],
+      "unless": [
+        "lib-sys:fips"
+      ],
+      "unless_via": [
+        "lib",
+        "tls"
+      ],
+      "covers": [
+        "T-D-PRIM"
+      ],
+      "reason": "lib is another library, unless lib-sys builds the module.",
+      "remedy": "Enable lib's fips feature.",
+      "references": []
+    },
+    {
+      "id": "T-D-RAW",
+      "title": "raw-sys used directly",
+      "presets": [
+        "test-d"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "review",
+      "packages": [
+        "raw-sys"
+      ],
+      "allowed_via": [
+        "raw"
+      ],
+      "reason": "raw-sys is for raw only.",
+      "remedy": "Use raw.",
+      "references": []
+    },
+    {
+      "id": "T-D-CORE",
+      "title": "core before 2 without fips",
+      "presets": [
+        "test-d"
+      ],
+      "tier": "standard",
+      "effect": "require",
+      "features": [
+        "core:fips"
+      ],
+      "versions": [
+        "<2.0.0-0"
+      ],
+      "reason": "core before 2 has a fips feature.",
+      "remedy": "Enable it.",
+      "references": []
+    },
+    {
+      "id": "T-D-LEGACY",
+      "title": "feat's old legacy feature",
+      "presets": [
+        "test-d"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "features": [
+        "feat:legacy"
+      ],
+      "versions": [
+        "<1.5"
+      ],
+      "reason": "legacy was unsafe before 1.5.",
+      "remedy": "Update feat.",
+      "references": []
+    },
+    {
+      "id": "T-D-EVIDENCE",
+      "title": "mod-sys",
+      "presets": [
+        "test-d"
+      ],
+      "tier": "standard",
+      "effect": "forbid",
+      "disposition": "evidence",
+      "packages": [
+        "mod-sys"
+      ],
+      "waive_by_version": true,
+      "reason": "Each mod-sys builds another module version.",
+      "remedy": "That the binary links the certified module.",
+      "references": []
+    },
+    {
+      "id": "T-D-PRIM",
+      "title": "prim",
+      "presets": [
+        "test-d"
+      ],
+      "tier": "strict",
+      "effect": "forbid",
+      "packages": [
+        "prim"
+      ],
+      "reason": "prim is pure Rust.",
+      "remedy": "Use the module.",
       "references": []
     }
   ]
