@@ -600,7 +600,7 @@ rs_rules_log() {
                   (if .disposition == "evidence" then "    show: " else "    fix: " end) + .remedy),
               ([$found[].notes[]?] | unique_in_order(.text)[] | "    note (\(.via | join(", "))): \(.text)")),
           ($result.covered // [] | group_by(.covered_by | map(.package) | join(", "))[]
-            | "  covered, only beneath \(.[0].covered_by | map(.package) | unique | join(", ")): \(map("\(.package) (\(.rule))") | join(", "))"),
+            | "  covered, only beneath \(.[0].covered_by | map(.package) | unique | join(", ")): \(map("\(.package)\(if .feature then " with feature \(.feature)" else "" end) (\(.rule))") | join(", "))"),
           ($result.waived[] | "  waived: \(.package // .pattern) (\(.rule))\(.waiver | scope): \(.waiver.reason)")'
 }
 
