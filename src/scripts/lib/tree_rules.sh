@@ -25,6 +25,10 @@
 #     one of its requirements meets
 #   - effect require with packages: a matching package must be in the graph
 #     whenever a package if_present names is (always, without if_present)
+#   - provider_for (require with packages): each matching package context
+#     must have a direct dependent in packages, at the indicated subject
+#     versions. A provider for another version cannot satisfy this check.
+#   - exclude_packages: exact names to exclude from a forbidden family
 #   - unless (forbid with packages): crate:feature patterns that put a
 #     forbidden package on the selected module, such as
 #     openssl-sys:aws-lc-fips. The package is accepted where a crate one
@@ -165,14 +169,28 @@ RS_RULES_JQ='
         | [($rule.notes // [])[] | . as $n | ($n.via | globs_re) as $re
             | [$context[] | select(test($re))] | unique | select(. != []) | {via: ., text: $n.text}] as $notes
         | if $notes == [] then . else . + {notes: $notes} end;
+    # Cargo prints each incoming edge even for a repeated subtree. A
+    # provider depends directly on its API, which can also appear elsewhere.
+    # Compare the API version, source and features on those incoming edges.
+    def provider_eval($rule; $providers):
+        def api: [.ctx, .source];
+        $rule.provider_for as $target
+        | [.[] | select(.name == $target.package and in_versions($target.versions))] as $apis
+        | [$apis[] | select(.depth > 0 and $providers[.path[-2] | label_name]) | api] as $bound
+        | {applies: ($apis != []), findings: [($apis | unique_in_order(api))[]
+            | select(api as $id | any($bound[]; . == $id) | not)
+            | {kind: "missing-package", pattern: ($rule.packages | join(" ")), package: .key, feature: null, path}]};
     # The findings of a rule. One of a forbidden package or feature has the
     # lines that break the rule (lines, by index): not one the rule accepts
     # (unless, allowed_via), nor one without the feature, even when another
     # line of the same package breaks the rule.
     def rule_eval($lines; $names; $shape): . as $r
-        | if $r.packages then
+        | if $r.provider_for then
+            $lines | provider_eval($r; matching($names; $r.packages))
+          elif $r.packages then
             matching($names; $r.packages) as $hit
             | [$lines[] | select($hit[.name]) | select(in_versions($r.versions))
+                | select(.name as $name | ($r.exclude_packages // []) | index($name) | not)
                 | select($r.allowed_via == null or (beneath($r.allowed_via) | not))]
             | if $r.unless == null then . else off_module($r; $lines; $shape) end | . as $found
             | if $r.effect == "forbid" then
@@ -430,7 +448,7 @@ rs_preset_load() {
     # shellcheck disable=SC2016 # jq program, not shell
     RS_RULES=$(jq -c --arg name "${name}" --arg tier "${tier}" --slurpfile rules <(printf '%s' "${RS_RULES}") '$rules[0] + [.rules[]
         | select(.presets | index($name)) | select($tier == "strict" or .tier == "standard")
-        | {id, source: "preset", title, tier, effect, disposition: (.disposition // "deny"), packages, features, if_present, versions,
+        | {id, source: "preset", title, tier, effect, disposition: (.disposition // "deny"), packages, features, if_present, versions, provider_for, exclude_packages,
             unless, unless_via, allowed_via, waive_by_version, covers, reason,
             remedy: (if (.remedy | type) == "object" then .remedy[$name] else .remedy end), references: (.references // []),
             notes: ([(.notes // [])[] | select(.presets == null or (.presets | index($name))) | {via, text}] | if . == [] then null else . end)}
@@ -638,6 +656,6 @@ rs_rules_junit_cases() {
               elif $status.status == "covered" then {status: "skipped",
                 message: "covered: only beneath \([$result.covered[] | select(.rule == $r.id) | .covered_by[] | "\(.package) (\(.rule))"] | unique | join(", "))"}
               elif $status.status == "not-applicable" then {status: "skipped",
-                message: "not applicable: no package in the graph matches \(if $r.features then [$r.features[] | split(":")[0]] else ($r.if_present // $r.packages) end | join(", "))"}
+                message: "not applicable: no package in the graph matches \(if $r.features then [$r.features[] | split(":")[0]] elif $r.provider_for then [$r.provider_for.package] else ($r.if_present // $r.packages) end | join(", "))"}
               else {status: "passed"} end]'
 }

@@ -30,6 +30,10 @@ JUNIT=$(rs_bool junit "${PARAM_JUNIT}")
 REPORT_ONLY=$(rs_bool report_only "${PARAM_REPORT_ONLY}")
 RUN_RECORD=$(rs_bool run_record "${PARAM_RUN_RECORD}")
 rs_output "${PARAM_OUTPUT_DIR}" "${PARAM_REPORT_NAME}"
+# The CI integrations upload these files even when validation or Cargo fails.
+# Invalidate only this report name, leaving other steps in the directory alone.
+rm -f "${RS_BASE}.json" "${RS_BASE}.run-record.json" "${RS_OUT}/junit/${PARAM_REPORT_NAME}.xml" \
+    "${RS_BASE}.tree.txt" "${RS_BASE}.reachability.txt" "${RS_BASE}.cargo.log"
 rs_require_jq
 if ! RS_CARGO=$(command -v cargo); then
     echo "ERROR: cargo is not on the PATH, and cargo tree resolves the graph this command checks. Use a Rust image such as cimg/rust." >&2
@@ -53,6 +57,12 @@ if [[ "${RS_PRESET}" != null ]]; then
     # doesn't ship can hide the same rule where it does.
     RELEASE_TARGET=$(rs_subst "${PARAM_TARGET}")
     rs_list edges "${PARAM_EDGES}"
+    case " ${RS_LIST[*]-} " in
+        *" no-normal "* | *" no-build "* | *" no-proc-macro "*)
+            echo "WARN: The selected edges omit part of the build. Use edges: no-dev for the full preset check." >&2 ;;
+        *" all "* | *" no-dev "* | *" normal "*"build "* | *" build "*"normal "* | "  ") ;;
+        *) echo "WARN: The selected edges omit part of the build. Use edges: no-dev for the full preset check." >&2 ;;
+    esac
     DEV_EDGES=true
     if [[ " ${RS_LIST[*]-} " == *" no-dev "* ]]; then
         DEV_EDGES=false
@@ -108,6 +118,14 @@ tree_error() {
     if [[ -s "${RS_TREE_LOG}" ]]; then
         RS_REPORTS+=("${RS_TREE_LOG}")
     fi
+    # Keep the policy identity on failed Cargo calls, without asserting
+    # whether a waiver would have been used by an incomplete selection.
+    if [[ "${RS_PRESET}" != null ]]; then
+        # shellcheck disable=SC2016,SC2034
+        RS_RUN_PRESET=$(jq -c --slurpfile rules <(printf '%s' "${RS_RULES}") --slurpfile waivers <(printf '%s' "${RS_WAIVERS}") \
+            '. + {rules: [$rules[0][] | select(.source == "preset") | .id],
+                waivers: [$waivers[0][] | . + {used: null}]}' <<< "${RS_PRESET}")
+    fi
     # With one manifest, the call that failed.
     if [[ "${RS_TREE_MULTI}" != true && -n "${RS_TREE_LAST_ARGS[*]+set}" ]]; then
         RS_ARGS=("${RS_TREE_LAST_ARGS[@]}")
@@ -119,6 +137,10 @@ tree_error() {
 }
 
 rs_tree_slugs
+# Clear all selected reports first, including later manifests if an earlier one fails.
+for base in "${RS_TREE_BASES[@]}"; do
+    rm -f "${base}.json" "${base}.tree.txt" "${base}.reachability.txt" "${base}.tree.txt.json" "${base}.reachability.txt.json"
+done
 INDEX="[]"
 SUITES="[]"
 # The waivers that accepted a violation in some graph, whether any graph was
@@ -137,8 +159,6 @@ for ((i = 0; i < ${#RS_TREE_MANIFESTS[@]}; i++)); do
         MANIFEST_ARGS=(--manifest-path "${manifest}")
     fi
     RS_TREE_RUNS="[]"
-    # A report an earlier run left would be stored with this run's.
-    rm -f "${base}.tree.txt" "${base}.reachability.txt"
     if ! rs_tree_metadata "${manifest}"; then
         echo "ERROR: cargo metadata could not read ${manifest:-the workspace in $(pwd)}:" >&2
         sed 's/^/  /' "${RS_TREE_LOG}" | tail -n 20 >&2
