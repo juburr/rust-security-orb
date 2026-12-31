@@ -21,7 +21,8 @@ jq -r '
     def at_versions: if .versions then " at versions \(.versions | map(code) | join(" or "))" else "" end;
     # What a rule that forbids packages accepts.
     def accepted:
-        (if .unless then " Accepted where \(.unless | map(split(":") | "`\(.[0])` has feature `\(.[1])`") | join(" or "))\(
+        (if .exclude_packages then " Excludes \(.exclude_packages | list)." else "" end)
+        + (if .unless then " Accepted where \(.unless | map(split(":") | "`\(.[0])` has feature `\(.[1])`") | join(" or "))\(
             if .unless_via then ", with `\(.unless[0] | split(":")[0])` itself directly beneath \(.unless_via | list)" else "" end)." else "" end)
         + (if .allowed_via then " Accepted directly beneath \(.allowed_via | list)." else "" end);
     def checks:
@@ -29,6 +30,7 @@ jq -r '
         elif .effect == "forbid" and .packages then "\(if .disposition == "review" then "Flags" else "Forbids" end) \(.packages | list)\(at_versions)\(if .disposition == "review" then " for review" else "" end).\(accepted)"
         elif .effect == "forbid" then "\(if .disposition == "review" then "Flags" else "Forbids" end) \(.features | features)\(at_versions)\(if .disposition == "review" then " for review" else "" end)."
         elif .features then "Requires \(.features | features), wherever that crate is in the graph\(at_versions)."
+        elif .provider_for then "Requires a direct dependency from \(.packages | list) to every version and feature context of \(.provider_for.package | code)\(.provider_for | at_versions)."
         elif .if_present then "Requires \(.packages | list) whenever \(.if_present | list) is in the graph."
         else "Requires \(.packages | list)." end;
     def anchor: ascii_downcase;
@@ -44,9 +46,9 @@ jq -r '
       "",
       "Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. Review rules flag a crate whose use the graph can'"'"'t judge, such as a database client that runs its pure-Rust password exchange only when a password is configured: they fail the step until it is fixed or a waiver records the decision. Evidence rules say what to show from outside the graph, and a waiver records where that evidence is kept. They warn, and fail the step only with `unresolved_evidence: deny`, which a release gate should set. Where the evidence holds for one version of a package only, the waiver must name that version, so an update asks for it again.",
       "",
-      "A finding beneath a crate another rule flags is reported as covered by it, not as a violation of its own, only when that rule covers it: every rule covers its own findings, and a rule'"'"'s covers list names the other rules it settles, such as a client'"'"'s rule covering the pure-Rust primitives it brings in. So a waiver of one rule never accepts another rule'"'"'s findings, such as ring beneath a waived SSH client. A rule'"'"'s notes are shown with a violation when the client they name is above it in the graph.",
+      "A finding beneath a crate another rule flags is reported as covered by it, not as a violation of its own, only when that rule covers it: every rule covers its own findings, and a rule'"'"'s covers list names the other rules it settles, such as a client'"'"'s rule covering the pure-Rust primitives it brings in. A waiver can therefore settle covered primitives. A separate backend such as ring beneath a waived SSH client still requires its own decision. A rule'"'"'s notes are shown with a violation when the client they name is above it in the graph.",
       "",
-      "A preset checks which crates and features a build links, not how the program uses them. Passing is one piece of evidence for an assessment, not a FIPS 140 validation. Check the graph that ships: one delivered target, `edges: no-dev`, and the release'"'"'s features.",
+      "A preset checks the crates and features Cargo resolves. Build dependencies and unused code can appear in the tree. Passing is one piece of evidence for an assessment, not a FIPS 140 validation. Check the graph that ships: one delivered target, `edges: no-dev`, and the release'"'"'s features.",
       "",
       "| Preset | Title | Revision | Rules (standard) | Rules (strict) |",
       "| --- | --- | --- | --- | --- |",

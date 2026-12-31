@@ -654,6 +654,8 @@ jobs:
           store_artifacts: false
           report_name: preset-postgres
           output_dir: ${{ runner.temp }}/reports/graph
+      - name: Check FIPS release verification against the locked graphs
+        run: bash tests/check_fips_release.sh
       - name: Verify the graph reports
         working-directory: ${{ runner.temp }}/reports/graph
         run: |

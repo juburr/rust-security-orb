@@ -1,16 +1,14 @@
 description: >
-  Check a FIPS 140 build's dependency hygiene: tree_forbid's fips-aws-lc preset
-  forbids ring, OpenSSL and the other cryptographic libraries, and requires
-  aws-lc-rs and rustls with their fips features, in the graph the shipped binary
-  links: one delivered target, without dev-dependencies (fips-openssl does the
-  same for the system's OpenSSL). Each violation names its rule, the path to it,
-  why it matters and how to fix it, and the log says what to show from outside
-  the graph, such as which AWS-LC module the build links; a waiver records where
-  that evidence is kept, for the aws-lc-fips-sys version it covers. The strict
-  tier adds rules against pure-Rust cryptographic algorithms; a waiver accepts
-  one, with a reason, only beneath the package via names. A preset reads the
-  graph, not how the program uses it: passing is one piece of evidence for an
-  assessment, not a FIPS 140 validation.
+  Check one delivered target with tree_forbid's fips-aws-lc preset. Include
+  build dependencies and omit dev-dependencies. The preset flags ring,
+  independent OpenSSL builds and other listed libraries, and checks FIPS
+  features where applicable. Use fips-openssl for the system's OpenSSL.
+  Each violation names the rule, the dependency path and a suggested fix.
+  The strict tier adds checks for pure-Rust cryptographic algorithms. Here
+  one waiver accepts a hash only beneath cache-key. Another records where to
+  find the module evidence for the specified aws-lc-fips-sys version.
+  Before release, separately check that the expected provider is present in
+  normal dependencies and used in the shipped binary.
 
 usage:
   version: 2.1

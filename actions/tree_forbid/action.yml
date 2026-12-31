@@ -21,7 +21,7 @@ inputs:
     description: >
       The dependency kinds to follow (--edges), separated by commas or spaces: all, normal, build,
       dev, no-normal, no-build, no-dev, no-proc-macro. Defaults to cargo tree's (normal, build and
-      dev). no-dev checks what ships, build scripts included.
+      dev). no-dev includes normal and build dependencies, including tools that may never ship.
     default: ""
   exception:
     description: >
@@ -183,6 +183,8 @@ inputs:
       AWS-LC module the build links, and no waiver records where that evidence is kept: warn,
       the default, reports it and passes; deny fails the step, as a release gate should. Either
       way the JSON report, JUnit and the run record's counts.evidence list it.
+      A graph without the expected binding can pass. Verify the binding separately
+      in normal dependencies and check the shipped artifact.
     default: warn
   unused_waivers:
     description: >

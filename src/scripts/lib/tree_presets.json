@@ -5,16 +5,16 @@
     "fips-aws-lc": {
       "title": "FIPS 140 dependency hygiene, AWS-LC",
       "summary": "Dependency hygiene for builds whose cryptography comes from AWS-LC's FIPS module, through aws-lc-rs with its fips feature, usually as rustls's crypto provider, or through the openssl crate with its aws-lc-fips feature. The standard tier forbids other cryptographic libraries and rustls providers, requires the FIPS builds of aws-lc-rs and rustls, flags well-known clients that authenticate, sign or encrypt with pure-Rust code, and lists the evidence the graph can't give. The strict tier also forbids cryptographic primitives and random number sources outside the module, and flags file formats whose encryption most programs never use.",
-      "caveats": ["A dependency graph shows what is linked, not how it is used: it can't tell whether the program selects the FIPS provider at run time, or whether a crate it permits is used for a security purpose. Check aws_lc_rs::try_fips_mode() and ClientConfig::fips() or ServerConfig::fips() at startup.", "A certificate covers one exact module version, built as its security policy says, such as AWS-LC FIPS 4.0.0 (#5596). Which module the build links is decided when it is built, not by the graph: FIPS-EVIDENCE-AWS-LC-MODULE says what to show.", "With aws-lc-rs's fips feature, aws-lc-sys (AWS-LC's non-FIPS build) can stay in the graph beside aws-lc-fips-sys, so this preset accepts it beneath aws-lc-rs and openssl-sys, and flags it only beneath anything else (FIPS-BACKEND-AWS-LC-SYS). Inspect the shipped binary to confirm which module it links.", "native-tls is accepted when the openssl crate it uses is built on AWS-LC's FIPS module, which is so on Linux only: on Windows and Apple platforms it uses the platform's own TLS library. With target all, its Linux dependencies can make it pass for those targets too, so check each delivered target on its own.", "C libraries that -sys crates link, such as libpq, librdkafka, libssh2 and libcurl, do their own cryptography with whatever backend they were built with: the graph shows only their -sys crates and features.", "The preset names the rustls providers and cryptographic libraries it knows; the lists can't be complete. An unlisted rustls provider is caught at run time by ClientConfig::fips(), and an unlisted library not at all.", "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features."],
-      "revision": 3,
-      "rules_sha256": "32f0429a128f77a9d15256bf068634784530a52b1a672a9dcc9a1002f744ef0d"
+      "caveats": ["Cargo resolves a graph that can include build tools and unused code. It can't tell whether the program selects the FIPS provider at run time, or whether a crate it permits is used for a security purpose. Check aws_lc_rs::try_fips_mode() and ClientConfig::fips() or ServerConfig::fips() at startup.", "A certificate covers one exact module version, built as its security policy says, such as AWS-LC FIPS 4.0.0 (#5596). Which module the build links is decided when it is built, not by the graph: FIPS-EVIDENCE-AWS-LC-MODULE says what to show.", "With aws-lc-rs's fips feature, aws-lc-sys (AWS-LC's non-FIPS build) can stay in the graph beside aws-lc-fips-sys, so this preset accepts it beneath aws-lc-rs and openssl-sys, and flags it only beneath anything else (FIPS-BACKEND-AWS-LC-SYS). Inspect the shipped binary to confirm which module it links.", "native-tls is accepted when the openssl crate it uses is built on AWS-LC's FIPS module, which is so on Linux only: on Windows and Apple platforms it uses the platform's own TLS library. With target all, its Linux dependencies can make it pass for those targets too, so check each delivered target on its own.", "C libraries that -sys crates link, such as libpq, librdkafka, libssh2 and libcurl, do their own cryptography with whatever backend they were built with: the graph shows only their -sys crates and features.", "The preset names the rustls providers and cryptographic libraries it knows; the lists can't be complete. Check the actual provider identity at runtime. ClientConfig::fips() reports configuration status and cannot identify the selected module.", "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features.", "A graph without the selected module can pass. Even unresolved_evidence set to deny only applies to evidence requests the graph triggers. Require the expected provider in the release's normal dependencies and check the shipped artifact separately."],
+      "revision": 4,
+      "rules_sha256": "5d360123a2f4a71745aefc5fcf21429476a4bbb929efe04064aafa38b231399c"
     },
     "fips-openssl": {
       "title": "FIPS 140 dependency hygiene, OpenSSL",
       "summary": "Dependency hygiene for builds that use the system's OpenSSL with its FIPS provider, through the openssl crate, native-tls (which uses OpenSSL on Linux) or rustls with the rustls-openssl provider. The standard tier forbids other cryptographic libraries and rustls providers and an OpenSSL compiled into the build, requires an OpenSSL provider wherever rustls is linked, flags well-known clients that authenticate, sign or encrypt with pure-Rust code, and lists the evidence the graph can't give. The strict tier also forbids cryptographic primitives and random number sources outside the module, and flags file formats whose encryption most programs never use.",
-      "caveats": ["Whether OpenSSL loads a validated FIPS provider is decided when the system is installed and the program runs, which no dependency graph shows: FIPS-EVIDENCE-OPENSSL-PROVIDER says what to show.", "native-tls uses OpenSSL on Linux, but the platform's own TLS library on Windows and Apple platforms. With target all, those targets' dependencies are in the graph too; this preset doesn't judge them.", "C libraries that -sys crates link, such as libpq, librdkafka, libssh2 and libcurl, do their cryptography with whatever backend they were built with, often but not always the system's OpenSSL (libcurl and libssh2 support others): check the built library's linkage.", "The preset names the rustls providers and cryptographic libraries it knows; the lists can't be complete. An unlisted rustls provider is caught at run time by ClientConfig::fips(), and an unlisted library not at all.", "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features."],
-      "revision": 3,
-      "rules_sha256": "37d90104238f5a6fe40272bd2ed9374d2f0aac9306d920110e062c3ddc67e9b5"
+      "caveats": ["Whether OpenSSL loads a validated FIPS provider is decided when the system is installed and the program runs, which no dependency graph shows: FIPS-EVIDENCE-OPENSSL-PROVIDER says what to show.", "native-tls uses OpenSSL on Linux, but the platform's own TLS library on Windows and Apple platforms. With target all, those targets' dependencies are in the graph too; this preset doesn't judge them.", "C libraries that -sys crates link, such as libpq, librdkafka, libssh2 and libcurl, do their cryptography with whatever backend they were built with, often but not always the system's OpenSSL (libcurl and libssh2 support others): check the built library's linkage.", "The preset names the rustls providers and cryptographic libraries it knows; the lists can't be complete. Check the actual provider identity at runtime. ClientConfig::fips() reports configuration status and cannot identify the selected module.", "Passing is one piece of evidence for an assessment, not a FIPS 140 validation of the build. Run it on the graph that ships: one delivered target, edges: no-dev, and the release's features.", "A graph without the selected module can pass. Even unresolved_evidence set to deny only applies to evidence requests the graph triggers. Require the expected provider in the release's normal dependencies and check the shipped artifact separately."],
+      "revision": 4,
+      "rules_sha256": "cb87ba494dcc76604337c7262bda12e985183d7d80fe5389c2b9510b03a7cc77"
     }
   },
   "rules": [
@@ -28,7 +28,7 @@
       "covers": ["FIPS-PRIMITIVE-*"],
       "reason": "ring implements its own cryptography and has no FIPS 140 validation.",
       "remedy": {
-        "fips-aws-lc": "Switch the crate that depends on ring to its aws-lc-rs backend: the notes below cover common clients, and cargo tree -e features -i ring shows which feature brings it in. Then enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one rustls 0.23 for the whole graph, so every crate that uses it gets the FIPS build.",
+        "fips-aws-lc": "Switch the crate that depends on ring to its aws-lc-rs backend: the notes below cover common clients, and cargo tree -e features -i ring shows which feature brings it in. Then enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Check each resolved rustls version and feature context because host and target builds can differ.",
         "fips-openssl": "Switch the crate that depends on ring to OpenSSL: its native-tls or openssl feature, or a rustls provider built on OpenSSL. The notes below cover common clients, and cargo tree -e features -i ring shows which feature brings it in."
       },
       "references": ["https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs"],
@@ -181,11 +181,11 @@
       "presets": ["fips-aws-lc", "fips-openssl"],
       "tier": "standard",
       "effect": "forbid",
-      "packages": ["boring", "boring-sys", "tokio-boring", "hyper-boring", "boring2", "boring-sys2", "tokio-boring2", "btls", "btls-sys", "tokio-btls", "rama-boring", "rama-boring-sys", "rama-boring-tokio", "rboring-sys", "boring-sys-imp", "boringssl-src", "bssl-sys", "bssl-cmake-sys", "bssl-crypto"],
+      "packages": ["boring", "boring-sys", "tokio-boring", "hyper-boring", "boring2", "boring-sys2", "tokio-boring2", "btls", "btls-sys", "tokio-btls", "rama-boring", "rama-boring-sys", "rama-boring-tokio", "rboring-sys", "boring-sys-imp", "boringssl-src", "bssl-sys", "bssl-cmake-sys", "bssl-crypto", "mundane"],
       "covers": ["FIPS-PRIMITIVE-*"],
       "reason": "BoringSSL is a second cryptographic library beside the module this preset selects, and the boring crate's fips feature builds BoringSSL's FIPS update stream, not a validated module.",
       "remedy": "Use the TLS and cryptography of the selected module instead of the crate that pulls BoringSSL in.",
-      "references": ["https://docs.rs/boring/latest/boring/", "https://boringssl.googlesource.com/boringssl/+/HEAD/crypto/fipsmodule/FIPS.md"],
+      "references": ["https://docs.rs/boring/latest/boring/", "https://boringssl.googlesource.com/boringssl/+/HEAD/crypto/fipsmodule/FIPS.md", "https://docs.rs/crate/mundane/0.5.0/source/Cargo.toml", "https://docs.rs/crate/mundane/0.5.0/source/README.md"],
       "notes": [
         {
           "via": ["jwt-simple"],
@@ -212,11 +212,15 @@
         {
           "via": ["openssl", "openssl-sys"],
           "text": "The unstable_boringssl feature of openssl and openssl-sys builds on BoringSSL: turn it off."
+        },
+        {
+          "via": ["mundane"],
+          "text": "Mundane includes BoringSSL in its own build, without a separate boring-sys dependency."
         }
       ],
       "checked": {
         "at": "2026-12-23",
-        "against": ["boring@5.7.2", "boring-sys@5.7.2", "hyper-boring@5.7.2", "jwt-simple@0.15.6", "lettre@0.11.26", "tokio-boring@5.7.2", "boring2@4.15.15", "boring-sys2@4.15.15", "tokio-boring2@4.15.15", "btls@0.5.6", "btls-sys@0.5.6", "tokio-btls@0.5.6", "rama-boring@0.9.0", "rama-boring-sys@0.9.0", "rama-boring-tokio@0.9.0", "rboring-sys@4.11.1", "boring-sys-imp@4.9.3", "boringssl-src@0.6.0+e46383f", "bssl-sys@0.1.0", "bssl-cmake-sys@0.1.2612080", "bssl-crypto@0.0.0", "wreq@0.16.5", "grpcio@0.13.0", "grpcio-sys@0.13.0+1.56.2-patched", "openssl-sys@0.9.119"]
+        "against": ["boring@5.7.2", "boring-sys@5.7.2", "hyper-boring@5.7.2", "jwt-simple@0.15.6", "lettre@0.11.26", "tokio-boring@5.7.2", "boring2@4.15.15", "boring-sys2@4.15.15", "tokio-boring2@4.15.15", "btls@0.5.6", "btls-sys@0.5.6", "tokio-btls@0.5.6", "rama-boring@0.9.0", "rama-boring-sys@0.9.0", "rama-boring-tokio@0.9.0", "rboring-sys@4.11.1", "boring-sys-imp@4.9.3", "boringssl-src@0.6.0+e46383f", "bssl-sys@0.1.0", "bssl-cmake-sys@0.1.2612080", "bssl-crypto@0.0.0", "wreq@0.16.5", "grpcio@0.13.0", "grpcio-sys@0.13.0+1.56.2-patched", "openssl-sys@0.9.119", "mundane@0.5.0"]
       }
     },
     {
@@ -289,7 +293,7 @@
       "unless": ["openssl-sys:aws-lc-fips"],
       "covers": ["FIPS-BACKEND-OPENSSL", "FIPS-PRIMITIVE-*"],
       "reason": "native-tls uses the platform's TLS library, which is OpenSSL on Linux, not AWS-LC, unless openssl-sys has its aws-lc-fips feature, which builds the OpenSSL API native-tls uses there on AWS-LC's FIPS module. The OpenSSL it brings in is covered by this rule.",
-      "remedy": "Switch the crate that depends on native-tls to its rustls feature, and enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one rustls 0.23 for the whole graph, so every crate that uses it gets the FIPS build. Or, on Linux, keep native-tls and add openssl with its aws-lc-fips feature (0.10.74 and newer) there.",
+      "remedy": "Switch the crate that depends on native-tls to its rustls feature, and enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Check each resolved rustls version and feature context because host and target builds can differ. Or, on Linux, keep native-tls and add openssl with its aws-lc-fips feature (0.10.74 and newer) there.",
       "references": ["https://docs.rs/native-tls/latest/native_tls/"],
       "notes": [
         {
@@ -462,11 +466,11 @@
       "presets": ["fips-aws-lc", "fips-openssl"],
       "tier": "standard",
       "effect": "forbid",
-      "packages": ["orion", "mbedtls", "mbedtls-sys-auto", "botan", "botan-sys", "wolfssl", "wolfssl-sys", "wolfssl-wolfcrypt", "wolfcrypt", "wolfcrypt-rs", "wolfcrypt-sys", "nettle", "nettle-sys", "oqs", "oqs-sys", "cryptoxide", "libcrux", "libcrux-*", "scytale", "rust-crypto", "mbedtls-rs", "mbedtls-rs-sys", "mbedtls-platform-support", "psa-crypto", "psa-crypto-sys", "botan-src", "wolf-crypto-sys", "graviola", "rind", "superboring", "symcrypt", "symcrypt-sys", "evercrypt", "evercrypt-sys", "hacl-star", "hacl-star-sys", "gcrypt", "libgcrypt-sys", "gnutls", "gnutls-sys", "nss-gk-api", "bearssl-sys", "tongsuo-src", "tink-core", "tink-aead", "tink-mac", "tink-prf", "tink-daead", "tink-signature", "tink-streaming-aead", "tink-hybrid"],
+      "packages": ["orion", "mbedtls", "mbedtls-sys-auto", "botan", "botan-sys", "wolfssl", "wolfssl-sys", "wolfssl-wolfcrypt", "wolfcrypt", "wolfcrypt-rs", "wolfcrypt-sys", "nettle", "nettle-sys", "oqs", "oqs-sys", "cryptoxide", "libcrux", "libcrux-*", "scytale", "rust-crypto", "mbedtls-rs", "mbedtls-rs-sys", "mbedtls-platform-support", "psa-crypto", "psa-crypto-sys", "botan-src", "wolf-crypto-sys", "graviola", "rind", "superboring", "symcrypt", "symcrypt-sys", "evercrypt", "evercrypt-sys", "hacl-star", "hacl-star-sys", "gcrypt", "libgcrypt-sys", "gnutls", "gnutls-sys", "nss-gk-api", "bearssl-sys", "tongsuo-src", "tink-core", "tink-aead", "tink-mac", "tink-prf", "tink-daead", "tink-signature", "tink-streaming-aead", "tink-hybrid", "crypto2", "cryptography-rs"],
       "covers": ["FIPS-PRIMITIVE-*"],
-      "reason": "A cryptographic library other than the selected module: orion, Mbed TLS and its PSA Crypto API, Botan, wolfSSL and its wolfCrypt bindings, Nettle, GnuTLS, Libgcrypt, NSS, SymCrypt, liboqs, cryptoxide, libcrux, HACL* and EverCrypt, graviola, rind, superboring, BearSSL, Tongsuo, scytale, the Rust port of Tink (on pure-Rust crates), or the unmaintained rust-crypto. None is the module this preset selects. Some have FIPS 140 certificates of their own for particular builds, such as SymCrypt (#5313), but NIST lists no active certificate for orion, Mbed TLS, liboqs, cryptoxide, libcrux, HACL*, EverCrypt, graviola, rind, superboring, BearSSL, Tongsuo, scytale, the Rust port of Tink or rust-crypto.",
+      "reason": "A cryptographic library other than the selected module: crypto2, cryptography-rs, orion, Mbed TLS and its PSA Crypto API, Botan, wolfSSL and its wolfCrypt bindings, Nettle, GnuTLS, Libgcrypt, NSS, SymCrypt, liboqs, cryptoxide, libcrux, HACL* and EverCrypt, graviola, rind, superboring, BearSSL, Tongsuo, scytale, the Rust port of Tink (on pure-Rust crates), or the unmaintained rust-crypto. None is the module this preset selects. Some have FIPS 140 certificates of their own for particular builds, such as SymCrypt (#5313), but NIST lists no active certificate for orion, Mbed TLS, liboqs, cryptoxide, libcrux, HACL*, EverCrypt, graviola, rind, superboring, BearSSL, Tongsuo, scytale, the Rust port of Tink or rust-crypto.",
       "remedy": "Use the equivalent operations of the selected module.",
-      "references": ["https://mbed-tls.readthedocs.io/en/latest/kb/generic/is-mbedtls-fips-certified/", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5313"],
+      "references": ["https://mbed-tls.readthedocs.io/en/latest/kb/generic/is-mbedtls-fips-certified/", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/faqs", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5313", "https://docs.rs/crate/crypto2/0.1.2/source/Cargo.toml", "https://docs.rs/crate/cryptography-rs/0.9.1/source/Cargo.toml"],
       "notes": [
         {
           "via": ["sequoia-openpgp"],
@@ -487,7 +491,7 @@
       ],
       "checked": {
         "at": "2026-12-24",
-        "against": ["orion@0.18.2", "mbedtls@0.13.6", "mbedtls-sys-auto@2.28.15", "botan@0.14.1", "botan-sys@1.20261104.0", "wolfssl@8.2.0", "wolfssl-sys@5.3.0", "nettle@7.5.0", "nettle-sys@3.0.0", "oqs@0.11.0", "oqs-sys@0.11.0+liboqs-0.13.0", "cryptoxide@0.6.9", "libcrux@0.0.9", "libcrux-ml-kem@0.0.13", "rust-crypto@0.2.36", "wolfssl-wolfcrypt@3.0.0", "wolfcrypt@0.3.0", "wolfcrypt-rs@0.3.0", "wolfcrypt-sys@0.3.0", "scytale@0.11.0", "mbedtls-rs@0.4.0", "mbedtls-rs-sys@0.4.0", "mbedtls-platform-support@0.1.3", "psa-crypto@0.13.0", "psa-crypto-sys@0.13.0", "botan-src@0.31401.0", "wolf-crypto-sys@0.1.0-alpha.5", "graviola@0.4.6", "rind@0.5.0", "superboring@0.1.19", "symcrypt@0.6.0", "symcrypt-sys@0.5.0", "evercrypt@0.0.11", "evercrypt-sys@0.0.9", "hacl-star@0.1.0", "hacl-star-sys@0.1.0", "gcrypt@0.7.0", "libgcrypt-sys@0.7.0", "gnutls@0.1.3", "gnutls-sys@0.1.2", "nss-gk-api@0.3.0", "bearssl-sys@0.0.4", "tongsuo-src@850.1.1+8.5.0", "jwt-simple@0.15.6", "web-transport-quinn@0.14.0", "tink-core@0.3.0", "tink-aead@0.3.0", "tink-mac@0.3.0", "tink-prf@0.3.0", "tink-daead@0.3.0", "tink-signature@0.3.0", "tink-streaming-aead@0.3.0", "tink-hybrid@0.3.0"]
+        "against": ["orion@0.18.2", "mbedtls@0.13.6", "mbedtls-sys-auto@2.28.15", "botan@0.14.1", "botan-sys@1.20261104.0", "wolfssl@8.2.0", "wolfssl-sys@5.3.0", "nettle@7.5.0", "nettle-sys@3.0.0", "oqs@0.11.0", "oqs-sys@0.11.0+liboqs-0.13.0", "cryptoxide@0.6.9", "libcrux@0.0.9", "libcrux-ml-kem@0.0.13", "rust-crypto@0.2.36", "wolfssl-wolfcrypt@3.0.0", "wolfcrypt@0.3.0", "wolfcrypt-rs@0.3.0", "wolfcrypt-sys@0.3.0", "scytale@0.11.0", "mbedtls-rs@0.4.0", "mbedtls-rs-sys@0.4.0", "mbedtls-platform-support@0.1.3", "psa-crypto@0.13.0", "psa-crypto-sys@0.13.0", "botan-src@0.31401.0", "wolf-crypto-sys@0.1.0-alpha.5", "graviola@0.4.6", "rind@0.5.0", "superboring@0.1.19", "symcrypt@0.6.0", "symcrypt-sys@0.5.0", "evercrypt@0.0.11", "evercrypt-sys@0.0.9", "hacl-star@0.1.0", "hacl-star-sys@0.1.0", "gcrypt@0.7.0", "libgcrypt-sys@0.7.0", "gnutls@0.1.3", "gnutls-sys@0.1.2", "nss-gk-api@0.3.0", "bearssl-sys@0.0.4", "tongsuo-src@850.1.1+8.5.0", "jwt-simple@0.15.6", "web-transport-quinn@0.14.0", "tink-core@0.3.0", "tink-aead@0.3.0", "tink-mac@0.3.0", "tink-prf@0.3.0", "tink-daead@0.3.0", "tink-signature@0.3.0", "tink-streaming-aead@0.3.0", "tink-hybrid@0.3.0", "crypto2@0.1.2", "cryptography-rs@0.9.1"]
       }
     },
     {
@@ -524,7 +528,7 @@
       "effect": "require",
       "features": ["aws-lc-rs:fips"],
       "reason": "aws-lc-rs is built without its fips feature, so it uses aws-lc-sys, AWS-LC's non-FIPS build.",
-      "remedy": "Enable aws-lc-rs's fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one aws-lc-rs for the whole graph, so every crate that uses it gets the FIPS build. The FIPS build needs CMake, Go and a C compiler. Check aws_lc_rs::try_fips_mode() at startup.",
+      "remedy": "Enable aws-lc-rs's fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Check each resolved aws-lc-rs version and feature context because host and target builds can differ. The FIPS build needs CMake, Go and a C compiler. Check aws_lc_rs::try_fips_mode() at startup.",
       "references": ["https://docs.rs/aws-lc-rs/latest/aws_lc_rs/", "https://docs.rs/aws-lc-rs/latest/aws_lc_rs/fn.try_fips_mode.html", "https://aws.github.io/aws-lc-rs/requirements/linux.html"],
       "notes": [
         {
@@ -550,6 +554,21 @@
       }
     },
     {
+      "id": "FIPS-BUILD-AWS-LC-NON-FIPS",
+      "title": "Explicit non-fips selection in aws-lc-rs",
+      "presets": ["fips-aws-lc"],
+      "tier": "standard",
+      "effect": "forbid",
+      "features": ["aws-lc-rs:non-fips"],
+      "reason": "aws-lc-rs explicitly requests non-fips. Its build script rejects combining that feature with fips.",
+      "remedy": "Remove the non-fips feature in the dependencies that request it. The separate aws-lc-sys feature can coexist with fips.",
+      "references": ["https://docs.rs/crate/aws-lc-rs/1.19.0/source/Cargo.toml", "https://docs.rs/crate/aws-lc-rs/1.20.0/source/Cargo.toml", "https://docs.rs/crate/aws-lc-rs/1.20.0/source/build.rs"],
+      "checked": {
+        "at": "2026-12-31",
+        "against": ["aws-lc-rs@1.19.0", "aws-lc-rs@1.20.0"]
+      }
+    },
+    {
       "id": "FIPS-BUILD-RUSTLS",
       "title": "rustls without fips",
       "presets": ["fips-aws-lc"],
@@ -558,7 +577,7 @@
       "features": ["rustls:fips"],
       "versions": ["<0.24.0-0"],
       "reason": "rustls is built without its fips feature, so its default provider isn't restricted to FIPS-approved algorithms, and the version may have no fips feature at all (rustls before 0.22, which only uses ring). rustls 0.24 moves this choice to its provider's crate: see FIPS-BUILD-RUSTLS-AWS-LC-RS.",
-      "remedy": "Turn off rustls's default features and enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Cargo builds one rustls 0.23 for the whole graph, so every crate that uses it gets the FIPS build (rustls = { version = \"0.23\", default-features = false, features = [\"fips\", \"std\", \"tls12\"] }). Check ClientConfig::fips() and ServerConfig::fips() at startup. A rustls older than 0.23 comes from a crate that needs updating.",
+      "remedy": "Turn off rustls's default features and enable rustls's (and aws-lc-rs's) fips feature where the build chooses its cryptography: in the binary, or in a shared crate every binary depends on. Check each resolved rustls version and feature context because host and target builds can differ (rustls = { version = \"0.23\", default-features = false, features = [\"fips\", \"std\", \"tls12\"] }). Check ClientConfig::fips() and ServerConfig::fips() at startup. A rustls older than 0.23 comes from a crate that needs updating.",
       "references": ["https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html"],
       "notes": [
         {
@@ -577,6 +596,25 @@
       "checked": {
         "at": "2026-12-23",
         "against": ["rustls@0.23.49", "rustls@0.23.43", "rustls@0.24.0-dev.4", "redis@1.8.5", "aws-smithy-http-client@1.6.2", "instant-acme@0.8.6"]
+      }
+    },
+    {
+      "id": "FIPS-BUILD-RUSTLS-AWS-LC-PROVIDER",
+      "title": "rustls 0.24 and later need a matching provider",
+      "presets": ["fips-aws-lc"],
+      "tier": "standard",
+      "effect": "require",
+      "packages": ["rustls-aws-lc-rs"],
+      "provider_for": {
+        "package": "rustls",
+        "versions": [">=0.24.0-0"]
+      },
+      "reason": "The graph has a rustls version or feature set without a matching dependency from rustls-aws-lc-rs. From 0.24, rustls takes an explicit provider.",
+      "remedy": "Add a compatible rustls-aws-lc-rs with its fips feature and supply that provider to each TLS configuration. Review custom providers or use of rustls types alone separately.",
+      "references": ["https://docs.rs/crate/rustls/0.24.0-dev.4/source/Cargo.toml", "https://docs.rs/crate/rustls-aws-lc-rs/0.24.0-dev.4/source/Cargo.toml"],
+      "checked": {
+        "at": "2026-12-31",
+        "against": ["rustls@0.24.0-dev.4", "rustls-aws-lc-rs@0.24.0-dev.4"]
       }
     },
     {
@@ -603,9 +641,9 @@
       "disposition": "evidence",
       "packages": ["aws-lc-fips-sys"],
       "waive_by_version": true,
-      "reason": "The graph shows that aws-lc-fips-sys builds or links an AWS-LC FIPS module, not which one. Each release bundles the source of one module version (AWS-LC FIPS 4.3.0 in aws-lc-fips-sys 0.14.5 and 0.14.6, 4.2.0 in 0.14.4, 3.6.0 in 0.13.17, 3.1.0 in 0.13.11) and builds it unless it is pointed at a separately built module; without AWS_LC_FIPS_SYS_USE_SYSTEM=1 it looks for one and falls back to the bundled source quietly. A certificate covers one module version built as its security policy says: AWS-LC FIPS 4.0.0 (certificates #5596 for the static module and #5595 for the dynamic one), 3.1.0 (#5314 static, #5298 dynamic) or 2.0 (#4816 static, #5429 dynamic). Bundling a certified version's source doesn't by itself make a build of it the validated module.",
-      "remedy": "That the shipped binary links the certified module: build the module from the source and with the steps its security policy names, point aws-lc-fips-sys (0.13.17, or 0.14 and newer) at it with AWS_LC_FIPS_SYS_SYSTEM_DIR, which fails the build rather than fall back to the bundled source, and check the binary or its startup, such as awslc_version_string() returning the certified version and aws_lc_rs::try_fips_mode() succeeding. Then waive this rule for the aws-lc-fips-sys version you checked (FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@VERSION: where that evidence is kept), so an update of the crate asks for it again.",
-      "references": ["https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596", "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5314", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5298", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4816", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5429", "https://crates.io/crates/aws-lc-fips-sys", "https://github.com/aws/aws-lc/blob/main/crypto/fipsmodule/FIPS.md"],
+      "reason": "The graph shows that aws-lc-fips-sys builds or links an AWS-LC FIPS module, not which one. Each release bundles the source of one module version (AWS-LC FIPS 4.3.0 in aws-lc-fips-sys 0.14.5 and 0.14.6, 4.2.0 in 0.14.4, 3.6.0 in 0.13.17, 3.1.0 in 0.13.11) and builds it unless it is pointed at a separately built module; without AWS_LC_FIPS_SYS_USE_SYSTEM=1 it looks for one and falls back to the bundled source quietly. A certificate covers one module version built as its security policy says: AWS-LC FIPS 4.0.0 (certificates #5596 for the static module and #5595 for the dynamic one), 3.1.0 (#5314 static, #5298 dynamic) or 2.0.0 (#4816 static, #5429 dynamic). Bundling a certified version's source doesn't by itself make a build of it the validated module.",
+      "remedy": "Record the certificate, linkage, build and approved mode for the shipped artifact. Follow the exact security policy, including its platform and source requirements. With aws-lc-fips-sys 0.14.4 and 0.14.6, an explicit AWS_LC_FIPS_SYS_SYSTEM_DIR requires matching bindings and FIPS module generation 4 or newer. Check the actual version with awslc_version_string(), the linkage and approved mode, including aws_lc_rs::try_fips_mode() where available. Reference the evidence in a waiver for the exact aws-lc-fips-sys version and renew it when the build or deployment changes.",
+      "references": ["https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596", "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5314", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5298", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4816", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5429", "https://crates.io/crates/aws-lc-fips-sys", "https://github.com/aws/aws-lc/blob/main/crypto/fipsmodule/FIPS.md", "https://docs.rs/crate/aws-lc-fips-sys/0.14.6/source/builder/system_library.rs"],
       "checked": {
         "at": "2026-12-23",
         "against": ["aws-lc-fips-sys@0.14.6", "aws-lc-fips-sys@0.14.5", "aws-lc-fips-sys@0.14.4", "aws-lc-fips-sys@0.13.17", "aws-lc-fips-sys@0.13.11"]
@@ -618,7 +656,7 @@
       "tier": "standard",
       "effect": "forbid",
       "packages": ["openssl-src"],
-      "reason": "openssl-src compiles OpenSSL from source into the build, without its FIPS provider (enable-fips): it is never a validated build, and current openssl-src releases bundle OpenSSL 4.0, which no certificate covers.",
+      "reason": "The graph includes openssl-src, which supports building a private copy of OpenSSL. This preset excludes that dependency even when an environment override might select the system library. Inspect the actual linkage separately.",
       "remedy": {
         "fips-aws-lc": "Remove the dependency on OpenSSL (see FIPS-BACKEND-OPENSSL).",
         "fips-openssl": "Turn off the vendored feature of whatever enables it (openssl, openssl-sys, native-tls, or a client's vendored-openssl or native-tls-vendored feature), so the build links the system's OpenSSL, whose FIPS provider is a validated version installed with openssl fipsinstall."
@@ -650,10 +688,10 @@
       "tier": "standard",
       "effect": "forbid",
       "disposition": "evidence",
-      "packages": ["openssl-sys", "ossl", "native-ossl-sys", "variant-ssl-sys"],
-      "reason": "The graph shows that the build links OpenSSL, not that OpenSSL runs a validated FIPS provider: the provider is a separate module the system installs and configures, and which OpenSSL the binary loads, and how, is decided when it is built and run.",
-      "remedy": "That the system's OpenSSL FIPS provider is a validated version, such as 3.1.2 (certificate #4985) or 3.5.9 (#5586), installed with openssl fipsinstall and loaded by openssl.cnf with fips=yes as a default property; that the binary links that OpenSSL (openssl-sys links it dynamically unless OPENSSL_STATIC is set); and that the program checks at startup that it runs in approved mode, such as with EVP_default_properties_is_fips_enabled. Then waive this rule, saying where that evidence is kept.",
-      "references": ["https://docs.openssl.org/3.5/man7/fips_module/", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4985", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586"],
+      "packages": ["openssl-sys", "ossl", "native-ossl-sys", "variant-ssl-sys", "ossl-sys"],
+      "reason": "The graph contains a binding that can use OpenSSL. The actual library, provider and approved services depend on the build and runtime configuration.",
+      "remedy": "Record the actual libcrypto linkage, installed provider version and integrity, certificate, environment and configuration for this artifact. Follow the applicable security policy, for example #4985 for 3.1.2 or #5586 for 3.5.9. Confirm the provider loads and the required operations use approved services in the application library context. EVP_default_properties_is_fips_enabled only checks the fips=yes default property. Reference the evidence in a scoped waiver.",
+      "references": ["https://docs.openssl.org/3.5/man7/fips_module/", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4985", "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586", "https://docs.openssl.org/3.5/man3/EVP_set_default_properties/", "https://docs.rs/crate/ossl-sys/1.5.5/source/Cargo.toml"],
       "notes": [
         {
           "via": ["ossl"],
@@ -676,10 +714,9 @@
       "tier": "standard",
       "effect": "require",
       "packages": ["rustls-openssl"],
-      "if_present": ["rustls"],
-      "reason": "rustls is in the graph without a crypto provider built on OpenSSL, and its built-in providers, ring and aws-lc-rs, are forbidden here.",
-      "remedy": "Add rustls-openssl, call rustls_openssl::fips::enable() (unless openssl.cnf already loads the FIPS provider), install rustls_openssl::default_provider() as the process default before building any rustls configuration, set require_ems, and check ClientConfig::fips() and ServerConfig::fips(). Or use native-tls instead of rustls.",
-      "references": ["https://docs.rs/rustls-openssl/latest/rustls_openssl/fips/index.html", "https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html"],
+      "reason": "A rustls version or feature set lacks a matching dependency from rustls-openssl. A provider for a different version cannot configure it.",
+      "remedy": "Select compatible rustls and rustls-openssl versions. Add rustls-openssl, call rustls_openssl::fips::enable() (unless openssl.cnf already loads the FIPS provider), install rustls_openssl::default_provider() as the process default before building any rustls configuration, set require_ems, and check ClientConfig::fips() and ServerConfig::fips(). Or use native-tls instead of rustls.",
+      "references": ["https://docs.rs/rustls-openssl/latest/rustls_openssl/fips/index.html", "https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html", "https://docs.rs/crate/rustls/0.23.49/source/Cargo.toml", "https://docs.rs/crate/rustls/0.24.0-dev.4/source/Cargo.toml", "https://docs.rs/crate/rustls-openssl/0.4.2/source/Cargo.toml"],
       "notes": [
         {
           "via": ["async-nats", "quinn", "quinn-proto", "mongodb"],
@@ -688,7 +725,10 @@
       ],
       "checked": {
         "at": "2026-11-30",
-        "against": ["rustls-openssl@0.4.2", "rustls@0.23.46"]
+        "against": ["rustls-openssl@0.4.2", "rustls@0.23.46", "rustls@0.23.49", "rustls@0.24.0-dev.4"]
+      },
+      "provider_for": {
+        "package": "rustls"
       }
     },
     {
@@ -1512,16 +1552,31 @@
       }
     },
     {
+      "id": "FIPS-PRIMITIVE-RSCRYPTO",
+      "title": "Cryptographic features of rscrypto",
+      "presets": ["fips-aws-lc", "fips-openssl"],
+      "tier": "strict",
+      "effect": "forbid",
+      "features": ["rscrypto:aegis256", "rscrypto:aes-gcm", "rscrypto:aes-gcm-siv", "rscrypto:aes-siv", "rscrypto:argon2", "rscrypto:ascon-aead", "rscrypto:ascon-hash", "rscrypto:blake2b", "rscrypto:blake2s", "rscrypto:blake3", "rscrypto:chacha20-rng", "rscrypto:chacha20poly1305", "rscrypto:ecdsa-p256", "rscrypto:ecdsa-p384", "rscrypto:ed25519", "rscrypto:hkdf", "rscrypto:hmac", "rscrypto:hmac-sha3", "rscrypto:hpke", "rscrypto:kmac", "rscrypto:ml-dsa", "rscrypto:ml-kem", "rscrypto:os-entropy", "rscrypto:p256-ecdh", "rscrypto:p384-ecdh", "rscrypto:pbkdf2", "rscrypto:poly1305", "rscrypto:rsa", "rscrypto:scrypt", "rscrypto:sha2", "rscrypto:sha3", "rscrypto:slh-dsa", "rscrypto:websocket-sha1", "rscrypto:x-wing", "rscrypto:x25519", "rscrypto:xchacha20poly1305"],
+      "reason": "These features enable cryptographic implementations or entropy sources in rscrypto outside the selected module.",
+      "remedy": "Use the selected module for security operations. If the enabled features only serve a non-security use, record that decision in a scoped waiver.",
+      "references": ["https://docs.rs/crate/rscrypto/0.16.1/source/Cargo.toml"],
+      "checked": {
+        "at": "2026-12-31",
+        "against": ["rscrypto@0.16.1"]
+      }
+    },
+    {
       "id": "FIPS-PRIMITIVE-HASH",
       "title": "Hash functions outside the module",
       "presets": ["fips-aws-lc", "fips-openssl"],
       "tier": "strict",
       "effect": "forbid",
-      "packages": ["sha1", "sha1_smol", "sha2", "sha3", "md-5", "md5", "md4", "blake2", "blake3", "ripemd", "sm3", "whirlpool", "tiger", "streebog", "sha-1", "sha1-checked", "sha1collisiondetection", "sha1dc", "sha1-asm", "sha2-asm", "sha2-const", "sha2-const-stable", "sha3-asm", "keccak", "keccak-asm", "keccak-const", "tiny-keccak", "shake", "cshake", "k12", "blake2b_simd", "blake2s_simd", "blake2-rfc", "blake2b-rs", "ascon-hash", "belt-hash", "fsb", "gost94", "groestl", "jh", "md2", "shabal", "skein"],
+      "packages": ["sha1", "sha1_smol", "sha2", "sha3", "md-5", "md5", "md4", "blake2", "blake3", "ripemd", "sm3", "whirlpool", "tiger", "streebog", "sha-1", "sha1-checked", "sha1collisiondetection", "sha1dc", "sha1-asm", "sha2-asm", "sha2-const", "sha2-const-stable", "sha3-asm", "keccak", "keccak-asm", "keccak-const", "tiny-keccak", "shake", "cshake", "k12", "blake2b_simd", "blake2s_simd", "blake2-rfc", "blake2b-rs", "ascon-hash", "belt-hash", "fsb", "gost94", "groestl", "jh", "md2", "shabal", "skein", "bitcoin_hashes"],
       "covers": ["FIPS-PRIMITIVE-*"],
       "reason": "A hash function in Rust, assembly or C, outside the module.",
       "remedy": "Hash with the module for any security purpose. Hashing for something else, such as a cache key, a content checksum or a protocol identifier, doesn't need a validated module: waive the rule with that reason, scoped with via to the crate that does it.",
-      "references": [],
+      "references": ["https://docs.rs/crate/bitcoin_hashes/1.2.0/source/Cargo.toml"],
       "notes": [
         {
           "via": ["postgres-protocol", "sqlx-postgres"],
@@ -1578,7 +1633,7 @@
       ],
       "checked": {
         "at": "2026-12-24",
-        "against": ["sha2@0.11.2", "sha1@0.11.0", "sha1_smol@1.0.1", "md-5@0.11.0", "blake3@1.8.8", "sha-1@0.10.1", "sha1-checked@0.10.0", "sha1dc@0.1.5", "keccak@0.2.4", "keccak-asm@0.1.9", "tiny-keccak@2.0.2", "shake@0.1.0", "blake2b_simd@1.0.5", "blake2-rfc@0.2.18", "gix-hash@0.29.0", "const-random-macro@0.1.18", "aws-config@1.15.0", "google-cloud-storage@1.23.0"]
+        "against": ["sha2@0.11.2", "sha1@0.11.0", "sha1_smol@1.0.1", "md-5@0.11.0", "blake3@1.8.8", "sha-1@0.10.1", "sha1-checked@0.10.0", "sha1dc@0.1.5", "keccak@0.2.4", "keccak-asm@0.1.9", "tiny-keccak@2.0.2", "shake@0.1.0", "blake2b_simd@1.0.5", "blake2-rfc@0.2.18", "gix-hash@0.29.0", "const-random-macro@0.1.18", "aws-config@1.15.0", "google-cloud-storage@1.23.0", "bitcoin_hashes@1.2.0"]
       }
     },
     {
@@ -1625,14 +1680,14 @@
       "presets": ["fips-aws-lc", "fips-openssl"],
       "tier": "strict",
       "effect": "forbid",
-      "packages": ["argon2", "bcrypt", "scrypt", "password-hash", "balloon-hash", "rust-argon2", "argon2rs", "bcrypt-pbkdf", "yescrypt", "sha-crypt", "pwhash"],
+      "packages": ["argon2", "bcrypt", "scrypt", "balloon-hash", "rust-argon2", "argon2rs", "bcrypt-pbkdf", "yescrypt", "sha-crypt", "pwhash"],
       "covers": ["FIPS-PRIMITIVE-*"],
       "reason": "Argon2, bcrypt, scrypt, yescrypt, SHA-crypt and balloon hashing aren't FIPS-approved password-based key derivation, and these crates are outside the module.",
       "remedy": "Derive and verify password hashes with PBKDF2 from the module.",
-      "references": [],
+      "references": ["https://docs.rs/crate/password-hash/0.6.1/source/Cargo.toml"],
       "checked": {
         "at": "2026-12-24",
-        "against": ["argon2@0.6.0", "bcrypt@0.19.3", "scrypt@0.12.0", "rust-argon2@3.0.0", "bcrypt-pbkdf@0.11.0", "yescrypt@0.1.0", "sha-crypt@0.6.0", "pwhash@1.0.0"]
+        "against": ["argon2@0.6.0", "bcrypt@0.19.3", "scrypt@0.12.0", "rust-argon2@3.0.0", "bcrypt-pbkdf@0.11.0", "yescrypt@0.1.0", "sha-crypt@0.6.0", "pwhash@1.0.0", "password-hash@0.6.1"]
       }
     },
     {
@@ -1661,11 +1716,12 @@
       "covers": ["FIPS-PRIMITIVE-*"],
       "reason": "A pure-Rust (or PQClean) implementation of a post-quantum algorithm, outside the module. fips203, fips204 and fips205 are named after the standards they implement, not validated against FIPS 140.",
       "remedy": "Use ML-KEM and ML-DSA from the module where it offers them.",
-      "references": [],
+      "references": ["https://docs.rs/crate/pqcrypto-traits/0.3.5/source/Cargo.toml"],
       "checked": {
         "at": "2026-12-24",
-        "against": ["ml-kem@0.3.4", "ml-dsa@0.1.2", "fips203@0.5.0", "fips204@0.5.2", "fips205@0.5.0", "x-wing@0.1.1", "fn-dsa@0.4.0", "pqc_kyber@0.7.1", "classic-mceliece-rust@3.1.0", "hbs-lms@0.1.1"]
-      }
+        "against": ["ml-kem@0.3.4", "ml-dsa@0.1.2", "fips203@0.5.0", "fips204@0.5.2", "fips205@0.5.0", "x-wing@0.1.1", "fn-dsa@0.4.0", "pqc_kyber@0.7.1", "classic-mceliece-rust@3.1.0", "hbs-lms@0.1.1", "pqcrypto-traits@0.3.5"]
+      },
+      "exclude_packages": ["pqcrypto-traits"]
     }
   ]
 }

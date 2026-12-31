@@ -512,7 +512,7 @@ new_case() {
     fi
     mkdir -p "${CASE}/home" "${CASE}/work"
     : > "${CASE}/bash_env"
-    rm -f "${CALLS}"/*
+    rm -f "${CALLS:?}"/*
 }
 
 # run SCRIPT [VAR=value ...]: runs SCRIPT in CASE/work with DEFAULTS, the
@@ -3471,7 +3471,7 @@ check "and flags it with the feature for the other build" said "review: aws-sigv
 for features in "fips,std:succeeded" "aws-lc-sys,std:failed"; do
     tree_case
     tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.24.0-dev.4|std" "1rustls-aws-lc-rs v0.24.0-dev.4|${features%:*}" \
-        "2aws-lc-rs v1.20.0|fips" "3aws-lc-fips-sys v0.14.6|" "3aws-lc-sys v0.48.0|"
+        "2aws-lc-rs v1.20.0|fips" "3aws-lc-fips-sys v0.14.6|" "3aws-lc-sys v0.48.0|" "2rustls v0.24.0-dev.4|std (*)"
     tree_answer '*' graph.txt
     run tree_forbid.sh PARAM_PRESET=fips-aws-lc
     check "fips-aws-lc judges rustls 0.24 by rustls-aws-lc-rs's features (${features%:*})" "${features#*:}"
@@ -3651,6 +3651,54 @@ run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict
 check "the strict tier forbids tiny-keccak" said "forbidden: tiny-keccak@2.0.2 (FIPS-PRIMITIVE-HASH)"
 check "noting what const-random-macro uses it for" said "note (const-random-macro): "
 check "and no error for it" not_said "ERROR: FIPS-AUTH-MONGODB"
+
+begin "tree_forbid: FIPS provider edges, bindings and library families"
+tree_case
+tree_answer '*' graph.txt
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.24.0-dev.4|std"
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "rustls 0.24 needs its provider" failed
+check "names the missing provider" said "missing: rustls-aws-lc-rs (FIPS-BUILD-RUSTLS-AWS-LC-PROVIDER)"
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.24.0-dev.4|std" \
+    "1rustls-openssl v0.4.2|" "2rustls v0.23.49|tls12"
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "an OpenSSL provider for another rustls version is insufficient" failed
+check "only the unmatched rustls is flagged" json_is "${CASE}/out/tree-forbid.json" '[.violations[].package] | join(" ")' "rustls@0.24.0-dev.4"
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.49|std" \
+    "1rustls-openssl v0.4.2|" "2rustls v0.23.49|tls12"
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "a provider for a different feature context does not count" failed
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rustls v0.23.49|std" \
+    "1rustls-openssl v0.4.2|" "2rustls v0.23.49|std (*)"
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "a provider edge to a repeated rustls counts" succeeded
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1aws-lc-rs v1.20.0|aws-lc-sys,fips,non-fips"
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "explicit non-fips conflicts with the required fips feature" failed
+check "reports the conflict" said "FIPS-BUILD-AWS-LC-NON-FIPS"
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1ossl-sys v1.5.5|dynamic"
+run tree_forbid.sh PARAM_PRESET=fips-openssl PARAM_UNRESOLVED_EVIDENCE=deny
+check "direct ossl-sys needs evidence" failed
+check "identifies the binding" said "evidence: ossl-sys@1.5.5 (FIPS-EVIDENCE-OPENSSL-PROVIDER)"
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1mundane v0.5.0|" "1crypto2 v0.1.2|" "1cryptography-rs v0.9.1|"
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "bundled BoringSSL and independent libraries count without -sys crates" json_is "${CASE}/out/tree-forbid.json" \
+    '[.violations[].package] | sort | join(" ")' "crypto2@0.1.2 cryptography-rs@0.9.1 mundane@0.5.0"
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1password-hash v0.6.1|" "1pqcrypto-traits v0.3.5|" "1rscrypto v0.16.1|default,std"
+run tree_forbid.sh PARAM_PRESET=fips-openssl PARAM_PRESET_TIER=strict PARAM_EDGES=normal PARAM_JUNIT=true
+check "traits and an inactive crypto feature do not count as implementations" succeeded
+check "normal alone omits build edges" said "WARN: The selected edges omit part of the build."
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1pqcrypto-kyber v0.8.1|" "1bitcoin_hashes v1.2.0|" "1rscrypto v0.16.1|sha2"
+run tree_forbid.sh PARAM_PRESET=fips-openssl PARAM_PRESET_TIER=strict PARAM_JUNIT=true
+check "implementations still count" json_is "${CASE}/out/tree-forbid.json" '[.violations[].package] | sort | join(" ")' \
+    "bitcoin_hashes@1.2.0 pqcrypto-kyber@0.8.1 rscrypto@0.16.1"
+: > "${CASE}/tree.map"
+tree_answer '*' graph.txt 101
+run tree_forbid.sh PARAM_PRESET=fips-openssl PARAM_JUNIT=true PARAM_RUN_RECORD=true
+check "an unsuccessful rerun fails" failed
+check "without stale JSON" absent "${CASE}/out/tree-forbid.json"
+check "or a stale JUnit result" absent "${CASE}/out/junit/tree-forbid.xml"
+check "the error record identifies the preset" json_is "${CASE}/out/tree-forbid.run-record.json" '.preset.name' fips-openssl
 
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-expect PARAM_INVERT= PARAM_DEPTH=1 PARAM_EXPECTED= PARAM_IF_ABSENT=fail)
 

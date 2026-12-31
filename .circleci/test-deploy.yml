@@ -658,6 +658,9 @@ jobs:
           report_name: preset-postgres
           output_dir: /tmp/workspace/reports/graph
       - run:
+          name: Check FIPS Release Verification Against The Locked Graphs
+          command: bash tests/check_fips_release.sh
+      - run:
           name: Verify The Graph Reports
           command: |
             cd /tmp/workspace/reports/graph

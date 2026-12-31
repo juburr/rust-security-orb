@@ -96,7 +96,7 @@ check_jq "a rule's covers patterns each name another rule of its presets" \
 # Each preset's revision against what its rules check.
 while IFS= read -r preset; do
     # shellcheck disable=SC2016 # jq program, not shell
-    actual=$(jq -c --arg p "${preset}" '[.rules[] | select(.presets | index($p)) | {id, tier, effect, disposition: (.disposition // "deny"), packages, features, if_present, versions, unless, unless_via, allowed_via, waive_by_version, covers}]' "${CATALOG}" \
+    actual=$(jq -c --arg p "${preset}" '[.rules[] | select(.presets | index($p)) | {id, tier, effect, disposition: (.disposition // "deny"), packages, features, if_present, versions, provider_for, exclude_packages, unless, unless_via, allowed_via, waive_by_version, covers}]' "${CATALOG}" \
         | sha256sum | awk '{ print $1 }')
     recorded=$(jq -r --arg p "${preset}" '.presets[$p].rules_sha256' "${CATALOG}")
     if [[ "${actual}" == "${recorded}" ]]; then

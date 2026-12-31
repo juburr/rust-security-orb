@@ -440,7 +440,7 @@ Both commands run `cargo tree --locked` by default, check its exit code before r
 
 ### Check a FIPS 140 Build's Cryptography
 
-A FIPS 140 build gets its cryptography from one validated module, and a Rust graph makes that easy to lose: a crate's default features pick `ring`, a TLS crate pulls in OpenSSL beside AWS-LC, `aws-lc-rs` is built without its `fips` feature, or a database client hashes its password exchange in pure Rust. `tree_forbid`'s `preset` checks the graph for that dependency hygiene, with named rules the orb maintains, so you don't keep the list yourself. Check the graph that ships: one delivered target, `edges: no-dev`, and the release's features.
+Each preset assumes a project policy that selects one module. It checks Cargo's resolved dependencies for signs of other implementations, missing FIPS build features and cases requiring external evidence. It cannot determine linkage or validate an application. Check the same package, target and features the release build uses. Include build dependencies with `edges: no-dev` so the graph includes build helpers such as `openssl-src`.
 
 ```yaml
 - rust-security/tree_forbid:
@@ -450,18 +450,23 @@ A FIPS 140 build gets its cryptography from one validated module, and a Rust gra
     edges: no-dev
     preset: fips-aws-lc
     unresolved_evidence: deny
+    unused_waivers: deny
     junit: true
     run_record: true
 ```
 
 With `target: all` (the default) or dev-dependencies in the graph, the step warns that it can find code that doesn't ship: useful for discovery, but a release's evidence comes from one run per delivered target. A release gate also sets `unresolved_evidence: deny`, so the step fails until a waiver records where the evidence the graph can't give is kept (see below).
 
+**Before releasing**, require the actual build and runtime checks to succeed. Keep a fresh report directory for each run. Require a successful step and a new run record with `outcome: passed`, one selection, no skips, no unused waivers, no unresolved evidence and the expected catalog digest. A graph verdict only describes violations. A run record's exit code belongs to Cargo.
+
+A graph without the selected provider can pass even with `unresolved_evidence: deny`. The option only handles requests triggered by dependencies present in the graph. Build tools alone can also pull a provider into the graph. For a binary that requires a particular binding, [verify its presence on normal dependency paths](#verify-the-release-graph-and-evidence-reference) and check the final binary and deployed module.
+
 Pick the preset for your module:
 
 | Preset | For | Forbids | Requires | Asks for evidence of |
 | --- | --- | --- | --- | --- |
 | `fips-aws-lc` | AWS-LC's FIPS module, through `aws-lc-rs` (usually as rustls's provider) or `openssl` with its `aws-lc-fips` feature | `ring`, OpenSSL and `native-tls` (unless `openssl`'s `aws-lc-fips` feature is on), BoringSSL, libsodium, other rustls providers and libraries | `aws-lc-rs` and `rustls` with their `fips` features, wherever they are in the graph (for rustls 0.24, `rustls-aws-lc-rs`'s) | which AWS-LC module the build links (`FIPS-EVIDENCE-AWS-LC-MODULE`) |
-| `fips-openssl` | The system's OpenSSL with its FIPS provider, through `openssl`, `native-tls` or rustls with `rustls-openssl` | `ring`, AWS-LC, BoringSSL, libsodium, other rustls providers and libraries, and an OpenSSL compiled into the build (`openssl-src`, the `vendored` features) | `rustls-openssl` wherever rustls is in the graph | that OpenSSL runs a validated FIPS provider (`FIPS-EVIDENCE-OPENSSL-PROVIDER`) |
+| `fips-openssl` | The system's OpenSSL with its FIPS provider, through `openssl`, `native-tls` or rustls with `rustls-openssl` | `ring`, AWS-LC, BoringSSL, libsodium, other rustls providers and libraries, and `openssl-src` on the build graph (normally pulled in by `vendored`) | `rustls-openssl` wherever rustls is in the graph | that OpenSSL runs a validated FIPS provider (`FIPS-EVIDENCE-OPENSSL-PROVIDER`) |
 
 Both presets also flag well-known clients that authenticate, sign or encrypt outside the module, nearly all in pure Rust: PostgreSQL's SCRAM password exchange (tokio-postgres, sqlx), MySQL's and MongoDB's, NATS NKeys, AWS request signing (`aws-sigv4`, unless its `aws-lc-rs-fips` feature is on) and other cloud clients' (`rust-s3`, `rusty-s3`, `reqsign`, Azure and Google Cloud credentials), NTLM and Kerberos, SASL SCRAM, JWTs, PASETO and OpenID Connect tokens in pure Rust, one-time passwords, WebAuthn, DKIM, update signatures (`minisign-verify`, which Tauri's updater uses), SSH (`russh`, `thrussh`, `ssh-key`'s cryptography), OpenPGP (rPGP, and Sequoia's backends outside the module), age, Noise (`snow`'s built-in resolvers), WireGuard, WebRTC's DTLS and SRTP, end-to-end encrypted messaging, desktop keyring sessions, SQLCipher, PKCS#12 key stores, and signed or private cookies. [docs/presets.md](docs/presets.md) lists every rule, with why it matters, how to fix it, its references, the crate versions its claims were checked against, and notes for the common clients it reaches through, generated from the catalog the command reads.
 
@@ -475,7 +480,7 @@ A violation is reported with the path to it, why it matters, how to fix it and t
 ERROR: FIPS-BACKEND-RING: ring implements its own cryptography and has no FIPS 140 validation. Found: ring@0.17.14.
 ```
 
-Most clients reach the FIPS build through Cargo's feature unification: enable the `fips` features of `rustls` and `aws-lc-rs` where the build chooses its cryptography, in the binary or in a shared crate every binary depends on, and every crate that uses them gets the FIPS build.
+For rustls 0.23 on AWS-LC, enable `fips` on rustls and aws-lc-rs. For rustls 0.24, enable it on rustls-aws-lc-rs and use the matching provider explicitly. Each provider crate must depend on the matching rustls version with the same features. Check each resolved version and feature set separately because Cargo may build a dependency in several contexts. A matching provider edge still leaves the application responsible for selecting that provider.
 
 Each rule has a disposition. Most deny: a violation fails the step until it is fixed or waived. A review rule flags a crate whose use the graph can't judge, such as a database client that runs its pure-Rust password exchange only when it is given a password: it fails the step (`review:` in the log) until it is fixed, or a waiver records the decision. An evidence rule lists what the graph can't show (`evidence:`, with what to show) and warns; a waiver records where that evidence is kept. With `unresolved_evidence: deny`, which a release gate should set, evidence no waiver records fails the step, and the run record says `findings`; with `warn`, the default, the step passes and the run record's `counts.evidence` says how much is still to show.
 
@@ -496,13 +501,30 @@ A crate that only another flagged crate brings in is reported as covered by it, 
       FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@0.14.6: the release's build log shows the certified module, kept with the release
 ```
 
-A rule that lists several libraries, such as `FIPS-BACKEND-OTHER`, is waived for all of them without `for`, so name the one you reviewed; a rule can have several waivers, each with its own `for`. Evidence about AWS-LC's module holds for one version of `aws-lc-fips-sys`, which decides the module it bundles, so a waiver of `FIPS-EVIDENCE-AWS-LC-MODULE` must name that version, and an update asks for the evidence again.
+A rule that lists several libraries, such as `FIPS-BACKEND-OTHER`, is waived for all of them without `for`, so name the one you reviewed; a rule can have several waivers, each with its own `for`. Evidence about AWS-LC's module holds for one version of `aws-lc-fips-sys`, which identifies the source it bundles, so a waiver of `FIPS-EVIDENCE-AWS-LC-MODULE` must name that version, and an update asks for the evidence again.
 
 A waived violation passes, and is listed with its reason in the JSON report, as a skipped JUnit case and in the run record. A waiver for a rule the preset doesn't check at its tier, or without a reason, fails the step, and one that accepted nothing is reported (`unused_waivers`: `allow`, `warn` by default, or `deny`). A violation a waiver doesn't cover says why: which packages its `for` names, which other package depends on it, or that it is a root of the graph itself, such as a workspace member another member also depends on. Waivers are yours to write: the presets hold the rules every user of a module shares, and your own policy, such as crates your organization forbids beyond them, goes in `forbidden_packages`, `forbidden_features` or cargo-deny's `[bans]`.
 
-Which module a build links is decided when it is built, not by the graph. `aws-lc-fips-sys` builds its bundled AWS-LC source (AWS-LC FIPS 4.3.0 in 0.14.6, 3.1.0 in 0.13.11) unless it is pointed at a separately built module, and a certificate covers one exact version built as its security policy says, such as AWS-LC FIPS 4.0.0 (certificate #5596, the static module) or 3.1.0 (#5314). A bundled source of a certified version isn't by itself the validated module: the security policy also says how to build it. So `FIPS-EVIDENCE-AWS-LC-MODULE` asks you to show it, for example by building the certified module and pointing `aws-lc-fips-sys` at it with `AWS_LC_FIPS_SYS_SYSTEM_DIR`, and checking `awslc_version_string()` and `aws_lc_rs::try_fips_mode()` in the shipped binary. Likewise, whether OpenSSL loads a validated FIPS provider is the system's configuration, which `FIPS-EVIDENCE-OPENSSL-PROVIDER` asks you to show.
+Which module a build links is decided when it is built, not by the graph. `aws-lc-fips-sys` builds its bundled AWS-LC source (AWS-LC FIPS 4.3.0 in 0.14.6, 3.1.0 in 0.13.11) unless it is pointed at a separately built module, and a certificate covers one exact version built as its security policy says, such as AWS-LC FIPS 4.0.0 (certificate #5596, the static module) or 3.1.0 (#5314). A bundled source of a certified version isn't by itself the validated module: the security policy also says how to build it. So `FIPS-EVIDENCE-AWS-LC-MODULE` asks you to show it, for example by building the certified module and pointing `aws-lc-fips-sys` at it with `AWS_LC_FIPS_SYS_SYSTEM_DIR` and matching generated bindings (0.14.4 and 0.14.6 require FIPS module generation 4 or later), and checking `awslc_version_string()` and `aws_lc_rs::try_fips_mode()` in the shipped binary. Likewise, whether OpenSSL loads a validated FIPS provider is the system's configuration, which `FIPS-EVIDENCE-OPENSSL-PROVIDER` asks you to show.
 
-A preset reads the dependency graph. It can't tell whether the program selects the FIPS provider at run time (check `aws_lc_rs::try_fips_mode()`, or `ClientConfig::fips()` and `ServerConfig::fips()`, at startup; for OpenSSL, `EVP_default_properties_is_fips_enabled`), whether a crate it permits is used for a security purpose, or what a C library a `-sys` crate links (libpq, librdkafka, libssh2, libcurl) does inside, with whichever backend it was built on. The lists of providers and libraries can't be complete. With `aws-lc-rs`'s `fips` feature, the non-FIPS `aws-lc-sys` can stay in the graph beside `aws-lc-fips-sys`, so `fips-aws-lc` accepts it beneath `aws-lc-rs` and `openssl-sys` and flags it for review beneath anything else. Passing is one piece of evidence for an assessment, not a FIPS 140 validation: pair it with a check of the shipped binary. Each preset has a revision, raised whenever its rules change what they check, and the run record names it with the SHA-256 of the catalog, so an assessor can tell exactly which rules a build passed. A new rule can fail a build that passed before, so read the release notes when you update the orb.
+A preset reads the dependency graph. It can't tell whether the program selects the FIPS provider at run time (check `aws_lc_rs::try_fips_mode()`, or `ClientConfig::fips()` and `ServerConfig::fips()`, at startup; for OpenSSL, confirm provider loading and approved services in the right context, as `EVP_default_properties_is_fips_enabled` only checks the default property), whether a crate it permits is used for a security purpose, or what a C library a `-sys` crate links (libpq, librdkafka, libssh2, libcurl) does inside, with whichever backend it was built on. The lists of providers and libraries can't be complete. With `aws-lc-rs`'s `fips` feature, the non-FIPS `aws-lc-sys` can stay in the graph beside `aws-lc-fips-sys`, so `fips-aws-lc` accepts it beneath `aws-lc-rs` and `openssl-sys` and flags it for review beneath anything else. Passing is one piece of evidence for an assessment, not a FIPS 140 validation: pair it with a check of the shipped binary. Each preset has a revision, raised whenever its rules change what they check, and the run record names it with the SHA-256 of the catalog, so an assessor can tell exactly which rules a build passed. A new rule can fail a build that passed before, so read the release notes when you update the orb.
+
+#### Verify the Release Graph and Evidence Reference
+
+The optional [release verifier](scripts/verify_fips_release.py) supports one named package in the default manifest, one target and a registry binding of `aws-lc-fips-sys` or `openssl-sys`. Copy the script from the reviewed revision of this repository, or use a pinned checkout. It runs separately from the orb and Action.
+
+1. Independently verify the evidence for the artifact, target and deployed configuration, including its issuer and contents. Keep the approved catalog digest and binding version in reviewed release configuration.
+2. Run the example above with `preset_tier: strict`, `locked: true`, `report_only: false` and the release features. Include an exact evidence waiver such as `FIPS-EVIDENCE-AWS-LC-MODULE for aws-lc-fips-sys@VERSION: release record sha256=DIGEST`. Replace `VERSION` and `DIGEST` with the binding version and the verified file's 64 lowercase hex digits. For OpenSSL, use `FIPS-EVIDENCE-OPENSSL-PROVIDER for openssl-sys@VERSION`. Waiver text is literal.
+3. After the step succeeds, run the verifier in the same trusted job and Cargo working directory. Pass the report path without its extension. For a build with `features: fips`, run
+
+   ```bash
+   python3 -I scripts/verify_fips_release.py /tmp/rust-security-reports/fips-server \
+     --preset fips-aws-lc --package server --target x86_64-unknown-linux-gnu \
+     --features fips --version "$APPROVED_BINDING_VERSION" \
+     --catalog "$APPROVED_CATALOG_SHA256" --evidence "$VERIFIED_EVIDENCE_FILE"
+   ```
+
+Use the exact comma-separated feature list or omit `--features` for defaults. Add `--no-default-features` when applicable. The script checks the run record, report and input hashes, repeats the locked graph with `--frozen`, then checks for the binding with `--edges normal,no-proc-macro`. It matches the waiver to the file digest. It cannot authenticate the file, establish linkage or prove which services the application uses.
 
 ### Keep Evidence for an Assessor
 
