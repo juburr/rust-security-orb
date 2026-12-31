@@ -3588,6 +3588,68 @@ run tree_forbid.sh PARAM_PRESET=fips-aws-lc "PARAM_PRESET_WAIVERS=$(printf '%s\n
 check "waiving the mongodb driver doesn't accept the ring beneath it" failed
 check "which is reported as ring's" said "forbidden: ring@0.17.14 (FIPS-BACKEND-RING), reached by work v0.1.0 -> mongodb v3.10.2 -> rustls v0.23.46 -> ring v0.17.14"
 check "with the driver waived" said "waived: mongodb@3.10.2 (FIPS-AUTH-MONGODB): X.509 authentication only"
+
+# reqsign signs with pure-Rust crates in reqsign-core before 4.0, and since
+# then only in the provider its default features add.
+for case in "reqsign-core v3.3.4:said:forbidden: reqsign-core@3.3.4 (FIPS-AUTH-REQSIGN)" \
+    "reqsign-core v4.0.0:not_said:FIPS-AUTH-REQSIGN" \
+    "reqsign-crypto-rustcrypto v1.0.0:said:forbidden: reqsign-crypto-rustcrypto@1.0.0 (FIPS-AUTH-REQSIGN)"; do
+    IFS=: read -r crate verb text <<< "${case}"
+    tree_case
+    tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1reqsign v0.21.0|" "2${crate}|"
+    tree_answer '*' graph.txt
+    run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+    check "fips-aws-lc judges ${crate}" "${verb}" "${text}"
+done
+
+# rusty-s3 signs with aws-lc-rs whenever that feature is on.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rusty-s3 v0.12.0|rustcrypto"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "fips-aws-lc flags rusty-s3 on its RustCrypto backend" said "review: rusty-s3@0.12.0 (FIPS-AUTH-CLOUD-SIGNING)"
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1rusty-s3 v0.12.0|aws-lc-rs" "2aws-lc-rs v1.20.0|fips" "3aws-lc-fips-sys v0.14.6|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "and passes it on aws-lc-rs" succeeded
+
+# ssh-key only parses keys without its cryptography's features, and beneath
+# russh those are russh's own: one protocol's rule covers another's.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1ssh-key v0.7.1|alloc,default,ecdsa,rand_core,sha2,std"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "fips-aws-lc passes ssh-key when it only parses keys" succeeded
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1russh v0.66.2|aws-lc-rs" "2ssh-key v0.7.1|ed25519,p256"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc
+check "russh's rule covers the cryptography of the ssh-key beneath it" \
+    said "covered, only beneath russh@0.66.2: ssh-key@0.7.1 with feature ed25519 (FIPS-PROTOCOL-SSH-KEYS), ssh-key@0.7.1 with feature p256 (FIPS-PROTOCOL-SSH-KEYS)"
+check "so russh is the one violation" said "breaks 1 rule(s) of preset fips-aws-lc"
+
+# zip's encryption is a default feature most programs never use: only the
+# strict tier asks about it, and the decision settles the cipher beneath it.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1zip v9.10.1|aes-crypto,default,deflate" "2aes v0.9.4|" "2hmac v0.13.0|"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-openssl
+check "the standard tier passes zip with its default features" succeeded
+run tree_forbid.sh PARAM_PRESET=fips-openssl PARAM_PRESET_TIER=strict
+check "the strict tier asks about zip's encryption" said "review: zip@9.10.1 with feature aes-crypto (FIPS-FORMAT-ARCHIVES)"
+check "not about its cipher as well" said "covered, only beneath zip@9.10.1: aes@0.9.4 (FIPS-PRIMITIVE-SYMMETRIC), hmac@0.13.0 (FIPS-PRIMITIVE-MAC-KDF)"
+run tree_forbid.sh PARAM_PRESET=fips-openssl PARAM_PRESET_TIER=strict "PARAM_PRESET_WAIVERS=FIPS-FORMAT-ARCHIVES for zip: the program never handles encrypted archives"
+check "which one waiver settles" succeeded
+
+# A hash with an implementation of its own depends on no other hash crate,
+# so it needs its own entry; its note says when it is only a build's.
+tree_case
+tree_output graph.txt "0work v0.1.0 (${CASE}/work)|default" "1ahash v0.8.12|compile-time-rng" "2const-random v0.1.18|" "3const-random-macro v0.1.18 (proc-macro)|" "4tiny-keccak v2.0.2|shake"
+tree_answer '*' graph.txt
+run tree_forbid.sh PARAM_PRESET=fips-aws-lc PARAM_PRESET_TIER=strict
+check "the strict tier forbids tiny-keccak" said "forbidden: tiny-keccak@2.0.2 (FIPS-PRIMITIVE-HASH)"
+check "noting what const-random-macro uses it for" said "note (const-random-macro): "
 check "and no error for it" not_said "ERROR: FIPS-AUTH-MONGODB"
 
 DEFAULTS=("${TREE_DEFAULTS[@]}" PARAM_REPORT_NAME=tree-expect PARAM_INVERT= PARAM_DEPTH=1 PARAM_EXPECTED= PARAM_IF_ABSENT=fail)

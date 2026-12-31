@@ -129,9 +129,10 @@ inputs:
     description: >
       Which of the preset's rules to check: standard, the default, forbids the other
       cryptographic libraries and providers and requires the FIPS builds of the selected one;
-      strict also forbids pure-Rust implementations of cryptographic algorithms (hashes,
-      ciphers, MACs, signatures) and random number sources outside the module, which are common
-      in graphs for purposes other than security, so expect to waive some of them with a reason.
+      strict also forbids implementations of cryptographic algorithms (hashes, ciphers, MACs,
+      signatures) and random number sources outside the module, and flags file formats that can
+      be encrypted (zip, PDF), which are common in graphs for purposes other than security, so
+      expect to waive some of them with a reason.
     default: standard
   preset_waivers:
     description: >
